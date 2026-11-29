@@ -230,10 +230,20 @@ func (s *BridgeServer) inferTouchscreenJob(ss SerialState) *PrintJobStatus {
 	}
 
 	// Z-height progress (valid once printing on bed, Z < 200mm to exclude home Z=234mm).
-	// Prefer the exact precomputed ZProfile (with live within-layer E interpolation)
-	// when available; otherwise fall back to linear Z / effMaxZ.
-	profilePct, hasProfile := lookupZProfilePct(matched.Meta.ZProfile, ss.Z, ss.ScreenLayerE)
-	hasZ := effMaxZ > 0.5 && ss.Z >= 0 && ss.Z < 200
+	// When we directly observed IDLE -> WORKING_SCREEN, ignore high start-gcode
+	// approach Z values (e.g. Z=15mm descending from home Z=234mm) until the
+	// nozzle actually reaches the bed (ScreenAtBed / Z <= 1.2mm), and never let
+	// an early high-Z travel move (> effMaxZ+0.5 in the first few minutes) look
+	// like 99.5% completion!
+	waitingForBed := observed && !ss.ScreenAtBed && ss.Z > 1.2
+	earlyStartTravel := observed && !startedAt.IsZero() && now.Sub(startedAt) < 3*time.Minute && effMaxZ > 0 && ss.Z > effMaxZ+0.5
+	zUsable := !waitingForBed && !earlyStartTravel && ss.Z >= 0 && ss.Z < 200
+
+	profilePct, hasProfile := 0.0, false
+	if zUsable {
+		profilePct, hasProfile = lookupZProfilePct(matched.Meta.ZProfile, ss.Z, ss.ScreenLayerE)
+	}
+	hasZ := zUsable && effMaxZ > 0.5
 	zPct := 0.0
 	if hasProfile {
 		zPct = profilePct

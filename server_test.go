@@ -256,6 +256,26 @@ func TestTouchscreenJobInference(t *testing.T) {
 	if job3.MaxZ != 8.0 {
 		t.Fatalf("expected PrintMaxZ=8.0, got %.2f", job3.MaxZ)
 	}
+
+	// Regression: on a freshly observed IDLE -> WORKING_SCREEN start, high Z
+	// approach moves (e.g. Z=15mm descending from home Z=234mm before hitting
+	// the bed) must report ~0% rather than 99.5%.
+	bridge.Serial = NewSerialController("off", 115200, true)
+	bridge.Serial.mu.Lock()
+	bridge.Serial.screenPrintStartedAt = now.Add(-15 * time.Second)
+	bridge.Serial.screenPrintObserved = true
+	bridge.Serial.screenReachedBed = false
+	bridge.Serial.mu.Unlock()
+	jobStart := bridge.inferTouchscreenJob(SerialState{
+		Connected:     true,
+		WorkingStatus: "WORKING_SCREEN",
+		Z:             15.0,
+		ScreenAtBed:   false,
+		BedTarget:     60,
+	})
+	if jobStart == nil || jobStart.Completion > 2.0 {
+		t.Fatalf("expected ~0%% during startup Z-approach (not 99%%), got %+v", jobStart)
+	}
 }
 
 func TestHistoryPrintedAndRemove(t *testing.T) {
