@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import type { BridgeState, SerialState } from './api.ts';
+	import type { BridgeState, SerialState, UploadRecord } from './api.ts';
 	import {
 		clearHistory,
 		fetchBridgeState,
@@ -8,6 +8,7 @@
 		formatTime,
 		loadConfig,
 		normalizeUrl,
+		removeHistoryItem,
 		saveConfig,
 		sendJobCommand,
 		serialBabystep,
@@ -20,6 +21,7 @@
 		serialSendGCode,
 		serialSetFan,
 		serialSetTemp,
+		toggleHistoryPrinted,
 		updateBridgeSettings,
 		uploadGCodeFile
 	} from './api.ts';
@@ -416,7 +418,118 @@
 		}
 	}
 
+	let armedRemoveKey = $state<string | null>(null);
+	let removeArmTimer: ReturnType<typeof setTimeout> | null = null;
+	let armedClearHistory = $state(false);
+	let clearHistoryArmTimer: ReturnType<typeof setTimeout> | null = null;
+	let historySort = $state<'recent' | 'name' | 'time' | 'unprinted'>('recent');
+	let historyReverse = $state(false);
+
+	function estPrintSeconds(rec: UploadRecord): number {
+		if (rec.meta?.est_time_sec && rec.meta.est_time_sec > 0) return rec.meta.est_time_sec;
+		const m = rec.sent_name.match(/(?:_|-)((?:\d+d)?(?:\d+h)?(?:\d+m)?(?:\d+s)?)(?:_|\.)/i);
+		if (!m || !m[1]) return 0;
+		let sec = 0;
+		for (const part of m[1].matchAll(/(\d+)([dhms])/gi)) {
+			const v = parseInt(part[1], 10);
+			const u = part[2].toLowerCase();
+			if (u === 'd') sec += v * 86400;
+			else if (u === 'h') sec += v * 3600;
+			else if (u === 'm') sec += v * 60;
+			else if (u === 's') sec += v;
+		}
+		return sec;
+	}
+
+	const sortedHistory = $derived.by(() => {
+		const list = [...(stateData?.history ?? [])];
+		if (historySort === 'name') {
+			list.sort((a, b) => a.sent_name.localeCompare(b.sent_name, undefined, { sensitivity: 'base' }));
+		} else if (historySort === 'time') {
+			list.sort((a, b) => {
+				const ta = estPrintSeconds(a) || Number.MAX_SAFE_INTEGER;
+				const tb = estPrintSeconds(b) || Number.MAX_SAFE_INTEGER;
+				if (ta !== tb) return ta - tb;
+				return new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime();
+			});
+		} else if (historySort === 'unprinted') {
+			list.sort((a, b) => {
+				const pa = a.printed ? 1 : 0;
+				const pb = b.printed ? 1 : 0;
+				if (pa !== pb) return pa - pb;
+				return new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime();
+			});
+		} else {
+			list.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+		}
+		if (historyReverse) list.reverse();
+		return list;
+	});
+
+	function clearRemoveArm() {
+		if (removeArmTimer) {
+			clearTimeout(removeArmTimer);
+			removeArmTimer = null;
+		}
+		armedRemoveKey = null;
+	}
+
+	function clearHistoryArm() {
+		if (clearHistoryArmTimer) {
+			clearTimeout(clearHistoryArmTimer);
+			clearHistoryArmTimer = null;
+		}
+		armedClearHistory = false;
+	}
+
+	async function handleTogglePrinted(rec: UploadRecord) {
+		busy = true;
+		try {
+			const res = await toggleHistoryPrinted(bridgeUrl, rec.sent_name, rec.timestamp);
+			setNotice('ok', `${res.printed ? 'Marked printed' : 'Unmarked printed'}: ${rec.sent_name}`);
+			await refresh(true);
+		} catch (err) {
+			setNotice('err', err instanceof Error ? err.message : String(err));
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function handleRemoveHistory(rec: UploadRecord) {
+		const key = rec.timestamp + '|' + rec.sent_name;
+		if (armedRemoveKey !== key) {
+			clearRemoveArm();
+			armedRemoveKey = key;
+			removeArmTimer = setTimeout(() => {
+				armedRemoveKey = null;
+				removeArmTimer = null;
+			}, 4000);
+			return;
+		}
+		clearRemoveArm();
+		busy = true;
+		try {
+			await removeHistoryItem(bridgeUrl, rec.sent_name, rec.timestamp);
+			setNotice('ok', `Removed from history: ${rec.sent_name}`);
+			await refresh(true);
+		} catch (err) {
+			setNotice('err', err instanceof Error ? err.message : String(err));
+		} finally {
+			busy = false;
+		}
+	}
+
 	async function handleClearHistory() {
+		if (!armedClearHistory) {
+			clearHistoryArm();
+			armedClearHistory = true;
+			clearHistoryArmTimer = setTimeout(() => {
+				armedClearHistory = false;
+				clearHistoryArmTimer = null;
+			}, 4000);
+			return;
+		}
+		clearHistoryArm();
 		busy = true;
 		try {
 			await clearHistory(bridgeUrl);
@@ -1171,25 +1284,82 @@
 					<div class="card">
 						<div class="card-head">
 							<text class="card-title">Upload History ({stateData?.history?.length ?? 0})</text>
-							<button
-								class="btn-secondary"
-								disabled={busy || !stateData?.history?.length}
-								onclick={handleClearHistory}
-							>
-								<text class="btn-text">Clear History</text>
-							</button>
+							<div class="history-right">
+								<text class="history-time">Sort by:</text>
+								<button
+									class={historySort === 'recent' ? 'btn-sort-on' : 'btn-sort'}
+									onclick={() => (historySort = 'recent')}
+								>
+									<text class={historySort === 'recent' ? 'btn-sort-text-on' : 'btn-sort-text'}>Recent</text>
+								</button>
+								<button
+									class={historySort === 'name' ? 'btn-sort-on' : 'btn-sort'}
+									onclick={() => (historySort = 'name')}
+								>
+									<text class={historySort === 'name' ? 'btn-sort-text-on' : 'btn-sort-text'}>Name</text>
+								</button>
+								<button
+									class={historySort === 'time' ? 'btn-sort-on' : 'btn-sort'}
+									onclick={() => (historySort = 'time')}
+								>
+									<text class={historySort === 'time' ? 'btn-sort-text-on' : 'btn-sort-text'}>Print Time</text>
+								</button>
+								<button
+									class={historySort === 'unprinted' ? 'btn-sort-on' : 'btn-sort'}
+									onclick={() => (historySort = 'unprinted')}
+								>
+									<text class={historySort === 'unprinted' ? 'btn-sort-text-on' : 'btn-sort-text'}>Unprinted</text>
+								</button>
+								<button
+									class={historyReverse ? 'btn-sort-on' : 'btn-sort'}
+									onclick={() => (historyReverse = !historyReverse)}
+								>
+									<text class={historyReverse ? 'btn-sort-text-on' : 'btn-sort-text'}>⇅ Reverse</text>
+								</button>
+								<button
+									class={armedClearHistory ? 'btn-remove-armed' : 'btn-remove'}
+									disabled={busy || !stateData?.history?.length}
+									onclick={handleClearHistory}
+								>
+									<text class={armedClearHistory ? 'btn-remove-text-armed' : 'btn-remove-text'}>
+										{armedClearHistory ? 'Confirm Clear All?' : 'Clear History'}
+									</text>
+								</button>
+							</div>
 						</div>
 
-						{#if stateData && stateData.history.length > 0}
+						{#if sortedHistory.length > 0}
 							<div class="history-list">
-								{#each stateData.history as rec (rec.timestamp + rec.sent_name)}
+								{#each sortedHistory as rec (rec.timestamp + rec.sent_name)}
+									{@const recKey = rec.timestamp + '|' + rec.sent_name}
+									{@const isArmed = armedRemoveKey === recKey}
 									<div class="history-item">
 										<div class="history-top">
 											<text class="history-name">{rec.sent_name}</text>
-											<text class="history-time">{formatTime(rec.timestamp)}</text>
+											<div class="history-right">
+												<text class="history-time">{formatTime(rec.timestamp)}{rec.meta.profile ? ` · ${rec.meta.profile}` : ''}</text>
+												<button
+													class={rec.printed ? 'btn-printed-on' : 'btn-printed'}
+													disabled={busy}
+													onclick={() => handleTogglePrinted(rec)}
+												>
+													<text class={rec.printed ? 'btn-printed-text-on' : 'btn-printed-text'}>
+														{rec.printed ? '✓ Printed' : 'Printed'}
+													</text>
+												</button>
+												<button
+													class={isArmed ? 'btn-remove-armed' : 'btn-remove'}
+													disabled={busy}
+													onclick={() => handleRemoveHistory(rec)}
+												>
+													<text class={isArmed ? 'btn-remove-text-armed' : 'btn-remove-text'}>
+														{isArmed ? 'Confirm?' : 'Remove'}
+													</text>
+												</button>
+											</div>
 										</div>
 										<text class="history-meta">
-											{formatBytes(rec.size_bytes)} · {rec.meta.material || 'PLA'} · Nozzle {rec.meta.nozzle_temp || '?'}°C · Bed {rec.meta.bed_temp || '?'}°C · Z {rec.meta.min_z.toFixed(1)}..{rec.meta.max_z.toFixed(1)}mm · {rec.response}
+											{formatBytes(rec.size_bytes)} · {rec.meta.material || 'PLA'} · Nozzle {rec.meta.nozzle_temp || '?'}°C · Bed {rec.meta.bed_temp || '?'}°C · Z {rec.meta.min_z.toFixed(1)}..{rec.meta.max_z.toFixed(1)}mm{#if rec.response && rec.response.trim().toLowerCase() !== 'upload successfully'} · {rec.response}{/if}
 										</text>
 									</div>
 								{/each}
@@ -2024,6 +2194,104 @@
 		flex-direction: row;
 		justify-content: space-between;
 		align-items: center;
+		gap: 8px;
+	}
+
+	.history-right {
+		display: flex;
+		flex-direction: row;
+		align-items: center;
+		gap: 6px;
+	}
+
+	.btn-sort {
+		background-color: #0f172a;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #334155;
+		border-radius: 6px;
+		padding: 3px 8px;
+	}
+
+	.btn-sort-on {
+		background-color: #0284c7;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #38bdf8;
+		border-radius: 6px;
+		padding: 3px 8px;
+	}
+
+	.btn-sort-text {
+		font-size: 11px;
+		font-weight: 600;
+		color: #94a3b8;
+	}
+
+	.btn-sort-text-on {
+		font-size: 11px;
+		font-weight: 700;
+		color: #ffffff;
+	}
+
+	.btn-printed {
+		background-color: #000000;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #334155;
+		border-radius: 6px;
+		padding: 3px 8px;
+	}
+
+	.btn-printed-on {
+		background-color: #059669;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #34d399;
+		border-radius: 6px;
+		padding: 3px 8px;
+	}
+
+	.btn-printed-text {
+		font-size: 11px;
+		font-weight: 700;
+		color: #94a3b8;
+	}
+
+	.btn-printed-text-on {
+		font-size: 11px;
+		font-weight: 700;
+		color: #ffffff;
+	}
+
+	.btn-remove {
+		background-color: #2a1215;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #991b1b;
+		border-radius: 6px;
+		padding: 3px 8px;
+	}
+
+	.btn-remove-armed {
+		background-color: #dc2626;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #f87171;
+		border-radius: 6px;
+		padding: 3px 8px;
+	}
+
+	.btn-remove-text {
+		font-size: 11px;
+		font-weight: 700;
+		color: #fca5a5;
+	}
+
+	.btn-remove-text-armed {
+		font-size: 11px;
+		font-weight: 700;
+		color: #ffffff;
 	}
 
 	.history-name {

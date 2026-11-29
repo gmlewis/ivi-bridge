@@ -3,6 +3,7 @@ package com.gmlewis.ivicontrolpanel
 import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -117,7 +118,7 @@ private fun IviControlPanelApp() {
         mutableStateOf(prefs.getString("bridge_url", BridgeApi.DEFAULT_URL) ?: BridgeApi.DEFAULT_URL)
     }
     var urlDraft by remember { mutableStateOf(bridgeUrl) }
-    var activeTab by remember { mutableIntStateOf(0) } // 0=Control, 1=Filament, 2=Console, 3=History
+    var activePage by remember { mutableStateOf<Int?>(null) } // null=Home, 0=Control, 1=Filament, 2=Console, 3=History
     var state by remember { mutableStateOf<BridgeState?>(null) }
     var busy by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf("") }
@@ -253,6 +254,10 @@ private fun IviControlPanelApp() {
 
     val isWide = LocalConfiguration.current.screenWidthDp >= 720
 
+    BackHandler(enabled = activePage != null) {
+        activePage = null
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -262,7 +267,8 @@ private fun IviControlPanelApp() {
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Header + 2-tap E-STOP + Bridge URL
+        if (activePage == null) {
+        // Home Dashboard: Header + 2-tap E-STOP + Bridge URL + Telemetry + Navigation
         Card(
             colors = CardDefaults.cardColors(containerColor = CardDark),
             border = BorderStroke(1.dp, BorderSlate),
@@ -514,15 +520,75 @@ private fun IviControlPanelApp() {
             )
         }
 
-        // Tab Bar
+        // Navigation buttons to dedicated full-screen pages
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                HomeNavButton("Control", "Jog · Temps · Extrude · Fan", Modifier.weight(1f)) { activePage = 0 }
+                HomeNavButton("Filament", "Load · Unload · Purge Wizard", Modifier.weight(1f)) { activePage = 1 }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                HomeNavButton("Console", "Marlin USB Serial Terminal", Modifier.weight(1f)) { activePage = 2 }
+                HomeNavButton(
+                    "History (${state?.history?.size ?: 0})",
+                    "Uploaded Files · Printed Status",
+                    Modifier.weight(1f)
+                ) { activePage = 3 }
+            }
+        }
+
+        if (notice.isNotBlank()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(if (noticeError) Color(0xFF4C0519) else Color(0xFF064E3B), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+            ) {
+                Text(notice, fontSize = 12.sp, color = TextPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        } else {
+        // Full-screen Subpage Top Bar: <- Back + Title + Live Temps
+        val pageTitle = when (activePage) {
+            0 -> "Control"
+            1 -> "Filament"
+            2 -> "Console"
+            else -> "Upload History (${state?.history?.size ?: 0})"
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            TabButton("Control", activeTab == 0, Modifier.weight(1f)) { activeTab = 0 }
-            TabButton("Filament", activeTab == 1, Modifier.weight(1f)) { activeTab = 1 }
-            TabButton("Console", activeTab == 2, Modifier.weight(1f)) { activeTab = 2 }
-            TabButton("History", activeTab == 3, Modifier.weight(1f)) { activeTab = 3 }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    onClick = { activePage = null },
+                    colors = ButtonDefaults.buttonColors(containerColor = CardDark, contentColor = TextPrimary),
+                    border = BorderStroke(1.dp, BorderSlate),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text("← Back", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Text(pageTitle, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+            }
+            if (serialReady && serial != null) {
+                StatusPill(
+                    label = String.format(Locale.US, "N %.0f° · B %.0f°", serial.nozzleActual, serial.bedActual),
+                    bg = CardDark
+                )
+            }
         }
 
         if (notice.isNotBlank()) {
@@ -536,8 +602,8 @@ private fun IviControlPanelApp() {
             }
         }
 
-        // Main Tab Body
-        when (activeTab) {
+        // Full-screen Page Body
+        when (activePage) {
             0 -> {
                 val scroll = rememberScrollState()
                 Column(
@@ -795,9 +861,43 @@ private fun IviControlPanelApp() {
                     },
                     onClearHistory = {
                         runAction("Cleared upload history", allowWhilePrinting = true) { BridgeApi.clearHistory(bridgeUrl) }
+                    },
+                    onTogglePrinted = { rec ->
+                        runAction(
+                            if (rec.printed) "Unmarked printed: ${rec.sentName}" else "Marked printed: ${rec.sentName}",
+                            allowWhilePrinting = true
+                        ) {
+                            BridgeApi.toggleHistoryPrinted(bridgeUrl, rec.sentName, rec.timestamp)
+                        }
+                    },
+                    onRemoveHistory = { rec ->
+                        runAction("Removed from history: ${rec.sentName}", allowWhilePrinting = true) {
+                            BridgeApi.removeHistoryItem(bridgeUrl, rec.sentName, rec.timestamp)
+                        }
                     }
                 )
             }
+        }
+        }
+    }
+}
+
+@Composable
+private fun HomeNavButton(title: String, subtitle: String, modifier: Modifier, onClick: () -> Unit) {
+    Button(
+        onClick = onClick,
+        modifier = modifier.height(74.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = CardDark, contentColor = TextPrimary),
+        border = BorderStroke(1.dp, AccentCyan),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+        shape = RoundedCornerShape(12.dp)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(title, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = AccentCyanLight)
+            Text(subtitle, fontSize = 11.sp, color = TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -1421,6 +1521,57 @@ private fun ConsoleTab(
     }
 }
 
+private fun formatEasternTime(iso: String): String {
+    if (iso.isBlank()) return ""
+    return try {
+        val odt = java.time.OffsetDateTime.parse(iso)
+        val zdt = odt.atZoneSameInstant(java.time.ZoneId.of("America/New_York"))
+        java.time.format.DateTimeFormatter.ofPattern("MMM d, h:mm a", Locale.US).format(zdt) + " ET"
+    } catch (_: Exception) {
+        try {
+            val inst = java.time.Instant.parse(iso)
+            val zdt = inst.atZone(java.time.ZoneId.of("America/New_York"))
+            java.time.format.DateTimeFormatter.ofPattern("MMM d, h:mm a", Locale.US).format(zdt) + " ET"
+        } catch (_: Exception) {
+            iso
+        }
+    }
+}
+
+private fun parseEpochMillis(iso: String): Long {
+    return try {
+        java.time.OffsetDateTime.parse(iso).toInstant().toEpochMilli()
+    } catch (_: Exception) {
+        try {
+            java.time.Instant.parse(iso).toEpochMilli()
+        } catch (_: Exception) {
+            0L
+        }
+    }
+}
+
+private val reFilenameDur = Regex("""(?:_|-)((?:\d+d)?(?:\d+h)?(?:\d+m)?(?:\d+s)?)(?:_|\.)""", RegexOption.IGNORE_CASE)
+private val reDurPart = Regex("""(\d+)([dhms])""", RegexOption.IGNORE_CASE)
+
+private fun estPrintSeconds(rec: UploadRecord): Double {
+    if (rec.estTimeSec > 0.0) return rec.estTimeSec
+    val m = reFilenameDur.find(rec.sentName) ?: return 0.0
+    val token = m.groupValues[1]
+    if (token.isEmpty()) return 0.0
+    var sec = 0.0
+    for (part in reDurPart.findAll(token)) {
+        val v = part.groupValues[1].toDoubleOrNull() ?: continue
+        when (part.groupValues[2].lowercase(Locale.US)) {
+            "d" -> sec += v * 86400.0
+            "h" -> sec += v * 3600.0
+            "m" -> sec += v * 60.0
+            "s" -> sec += v
+        }
+    }
+    return sec
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HistoryTab(
     modifier: Modifier,
@@ -1428,8 +1579,44 @@ private fun HistoryTab(
     busy: Boolean,
     onToggleTransform: () -> Unit,
     onToggleUnique: () -> Unit,
-    onClearHistory: () -> Unit
+    onClearHistory: () -> Unit,
+    onTogglePrinted: (UploadRecord) -> Unit,
+    onRemoveHistory: (UploadRecord) -> Unit
 ) {
+    var armedRemoveKey by remember { mutableStateOf<String?>(null) }
+    var armedClearAll by remember { mutableStateOf(false) }
+    var sortMode by remember { mutableStateOf("recent") } // "recent" | "name" | "unprinted"
+    var sortReverse by remember { mutableStateOf(false) }
+    LaunchedEffect(armedRemoveKey) {
+        if (armedRemoveKey != null) {
+            delay(4_000)
+            armedRemoveKey = null
+        }
+    }
+    LaunchedEffect(armedClearAll) {
+        if (armedClearAll) {
+            delay(4_000)
+            armedClearAll = false
+        }
+    }
+    val sortedHistory = remember(state?.history, sortMode, sortReverse) {
+        val raw = state?.history ?: emptyList()
+        val ordered = when (sortMode) {
+            "name" -> raw.sortedBy { it.sentName.lowercase(Locale.US) }
+            "time" -> raw.sortedWith(
+                compareBy<UploadRecord> {
+                    val t = estPrintSeconds(it)
+                    if (t > 0.0) t else Double.MAX_VALUE
+                }.thenByDescending { parseEpochMillis(it.timestamp) }
+            )
+            "unprinted" -> raw.sortedWith(
+                compareBy<UploadRecord> { if (it.printed) 1 else 0 }
+                    .thenByDescending { parseEpochMillis(it.timestamp) }
+            )
+            else -> raw.sortedByDescending { parseEpochMillis(it.timestamp) }
+        }
+        if (sortReverse) ordered.reversed() else ordered
+    }
     Card(
         modifier = modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = CardDark),
@@ -1455,14 +1642,44 @@ private fun HistoryTab(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Upload History", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
-                OutlinedButton(
-                    onClick = onClearHistory,
+                Text("Upload History (${state?.history?.size ?: 0})", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                Button(
+                    onClick = {
+                        if (armedClearAll) {
+                            armedClearAll = false
+                            onClearHistory()
+                        } else {
+                            armedClearAll = true
+                        }
+                    },
                     enabled = !busy && (state?.history?.isNotEmpty() == true),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (armedClearAll) AccentRed else Color(0xFF2A1215),
+                        contentColor = if (armedClearAll) Color.White else Color(0xFFFCA5A5)
+                    ),
+                    border = BorderStroke(1.dp, if (armedClearAll) Color(0xFFF87171) else AccentRedDim),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    shape = RoundedCornerShape(6.dp)
                 ) {
-                    Text("Clear", fontSize = 12.sp, color = TextPrimary)
+                    Text(
+                        if (armedClearAll) "Confirm Clear All?" else "Clear History",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
+            }
+
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text("Sort:", fontSize = 12.sp, color = TextMuted, modifier = Modifier.align(Alignment.CenterVertically))
+                ChoiceChipBtn("Recent", sortMode == "recent") { sortMode = "recent" }
+                ChoiceChipBtn("Name", sortMode == "name") { sortMode = "name" }
+                ChoiceChipBtn("Print Time", sortMode == "time") { sortMode = "time" }
+                ChoiceChipBtn("Unprinted", sortMode == "unprinted") { sortMode = "unprinted" }
+                ChoiceChipBtn("⇅ Reverse", sortReverse) { sortReverse = !sortReverse }
             }
 
             LazyColumn(
@@ -1470,7 +1687,9 @@ private fun HistoryTab(
                 contentPadding = PaddingValues(bottom = 64.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(state?.history ?: emptyList()) { rec ->
+                items(sortedHistory, key = { it.timestamp + "|" + it.sentName }) { rec ->
+                    val recKey = rec.timestamp + "|" + rec.sentName
+                    val isArmed = armedRemoveKey == recKey
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1479,11 +1698,54 @@ private fun HistoryTab(
                     ) {
                         Text(rec.sentName, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
                         Spacer(Modifier.height(2.dp))
+                        val profileNote = rec.profile.trim().takeIf { it.isNotEmpty() }?.let { " · $it" } ?: ""
+                        val respNote = rec.response.trim().takeIf {
+                            it.isNotEmpty() && !it.equals("Upload successfully", ignoreCase = true)
+                        }?.let { " · $it" } ?: ""
                         Text(
-                            "${rec.material} · Nozzle ${rec.nozzleTemp}°C · Bed ${rec.bedTemp}°C · Z ${String.format(Locale.US, "%.1f..%.1f", rec.minZ, rec.maxZ)}mm · ${rec.response}",
+                            "Uploaded ${formatEasternTime(rec.timestamp)}$profileNote · ${rec.material} · Nozzle ${rec.nozzleTemp}°C · Bed ${rec.bedTemp}°C · Z ${String.format(Locale.US, "%.1f..%.1f", rec.minZ, rec.maxZ)}mm$respNote",
                             fontSize = 11.sp,
                             color = TextMuted
                         )
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Button(
+                                onClick = { onTogglePrinted(rec) },
+                                enabled = !busy,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (rec.printed) AccentGreen else Color.Black,
+                                    contentColor = if (rec.printed) Color.White else TextMuted
+                                ),
+                                border = BorderStroke(1.dp, if (rec.printed) Color(0xFF34D399) else BorderSlate),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
+                                Text(if (rec.printed) "✓ Printed" else "Printed", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            Button(
+                                onClick = {
+                                    if (isArmed) {
+                                        armedRemoveKey = null
+                                        onRemoveHistory(rec)
+                                    } else {
+                                        armedRemoveKey = recKey
+                                    }
+                                },
+                                enabled = !busy,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (isArmed) AccentRed else Color(0xFF2A1215),
+                                    contentColor = if (isArmed) Color.White else Color(0xFFFCA5A5)
+                                ),
+                                border = BorderStroke(1.dp, if (isArmed) Color(0xFFF87171) else AccentRedDim),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
+                                Text(if (isArmed) "Confirm?" else "Remove", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
                     }
                 }
             }

@@ -9,6 +9,8 @@ export interface GCodeMeta {
 	nozzle_temp: string;
 	bed_temp: string;
 	material: string;
+	profile?: string;
+	est_time_sec?: number;
 	min_x: number;
 	max_x: number;
 	min_y: number;
@@ -25,6 +27,7 @@ export interface UploadRecord {
 	size_bytes: number;
 	meta: GCodeMeta;
 	response: string;
+	printed?: boolean;
 }
 
 export interface PrinterStatus {
@@ -170,6 +173,28 @@ export async function clearHistory(baseUrl: string): Promise<void> {
 	await postJson(baseUrl, '/api/ivi/history/clear', {});
 }
 
+export async function toggleHistoryPrinted(
+	baseUrl: string,
+	sentName: string,
+	timestamp: string,
+): Promise<{ ok: boolean; printed: boolean; history: UploadRecord[] }> {
+	return postJson(baseUrl, '/api/ivi/history/printed', {
+		sent_name: sentName,
+		timestamp,
+	});
+}
+
+export async function removeHistoryItem(
+	baseUrl: string,
+	sentName: string,
+	timestamp: string,
+): Promise<{ ok: boolean; history: UploadRecord[] }> {
+	return postJson(baseUrl, '/api/ivi/history/remove', {
+		sent_name: sentName,
+		timestamp,
+	});
+}
+
 export async function uploadGCodeFile(
 	baseUrl: string,
 	filePath: string,
@@ -271,7 +296,16 @@ export function formatTime(iso: string): string {
 	try {
 		const d = new Date(iso);
 		if (Number.isNaN(d.getTime())) return iso;
-		return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+		return (
+			new Intl.DateTimeFormat('en-US', {
+				timeZone: 'America/New_York',
+				month: 'short',
+				day: 'numeric',
+				hour: 'numeric',
+				minute: '2-digit',
+				hour12: true,
+			}).format(d) + ' ET'
+		);
 	} catch {
 		return iso;
 	}

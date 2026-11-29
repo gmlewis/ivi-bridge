@@ -29,6 +29,7 @@ type UploadRecord struct {
 	SizeBytes    int       `json:"size_bytes"`
 	Meta         GCodeMeta `json:"meta"`
 	Response     string    `json:"response"`
+	Printed      bool      `json:"printed,omitempty"`
 }
 
 type BridgeServer struct {
@@ -174,6 +175,8 @@ func (s *BridgeServer) Handler() http.Handler {
 	mux.HandleFunc("/api/ivi/settings", s.handleIVISettings)
 	mux.HandleFunc("/api/ivi/command", s.handleIVICommand)
 	mux.HandleFunc("/api/ivi/history/clear", s.handleIVIHistoryClear)
+	mux.HandleFunc("/api/ivi/history/printed", s.handleIVIHistoryPrinted)
+	mux.HandleFunc("/api/ivi/history/remove", s.handleIVIHistoryRemove)
 	mux.HandleFunc("/api/ivi/screen_job", s.handleScreenJobPin)
 	mux.HandleFunc("/api/ivi/serial/gcode", s.handleSerialGCode)
 	mux.HandleFunc("/api/ivi/serial/jog", s.handleSerialJog)
@@ -666,6 +669,114 @@ func (s *BridgeServer) handleIVIHistoryClear(w http.ResponseWriter, r *http.Requ
 	s.saveStateLocked()
 	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func matchHistoryRecord(rec UploadRecord, sentName, timestamp string) bool {
+	if rec.SentName != sentName {
+		return false
+	}
+	ts := strings.TrimSpace(timestamp)
+	if ts == "" {
+		return true
+	}
+	if rec.Timestamp.Format(time.RFC3339Nano) == ts || rec.Timestamp.Format(time.RFC3339) == ts {
+		return true
+	}
+	if parsed, err := time.Parse(time.RFC3339Nano, ts); err == nil {
+		return rec.Timestamp.Equal(parsed)
+	}
+	return false
+}
+
+func (s *BridgeServer) handleIVIHistoryPrinted(w http.ResponseWriter, r *http.Request) {
+	if !s.authOK(r) {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var body struct {
+		SentName  string `json:"sent_name"`
+		Timestamp string `json:"timestamp"`
+		Printed   *bool  `json:"printed"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad JSON"})
+		return
+	}
+	if strings.TrimSpace(body.SentName) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing sent_name"})
+		return
+	}
+	s.mu.Lock()
+	idx := -1
+	for i, rec := range s.history {
+		if matchHistoryRecord(rec, body.SentName, body.Timestamp) {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		s.mu.Unlock()
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "history entry not found"})
+		return
+	}
+	next := !s.history[idx].Printed
+	if body.Printed != nil {
+		next = *body.Printed
+	}
+	s.history[idx].Printed = next
+	s.saveStateLocked()
+	cp := make([]UploadRecord, len(s.history))
+	copy(cp, s.history)
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "printed": next, "history": cp})
+}
+
+func (s *BridgeServer) handleIVIHistoryRemove(w http.ResponseWriter, r *http.Request) {
+	if !s.authOK(r) {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var body struct {
+		SentName  string `json:"sent_name"`
+		Timestamp string `json:"timestamp"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad JSON"})
+		return
+	}
+	if strings.TrimSpace(body.SentName) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing sent_name"})
+		return
+	}
+	s.mu.Lock()
+	idx := -1
+	for i, rec := range s.history {
+		if matchHistoryRecord(rec, body.SentName, body.Timestamp) {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		s.mu.Unlock()
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "history entry not found"})
+		return
+	}
+	// Remove from visible history without touching seenNames (preserving
+	// duplicate-filename protection) or bridge logs.
+	s.history = append(s.history[:idx], s.history[idx+1:]...)
+	s.saveStateLocked()
+	cp := make([]UploadRecord, len(s.history))
+	copy(cp, s.history)
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "history": cp})
 }
 
 func (s *BridgeServer) handleIVIUpload(w http.ResponseWriter, r *http.Request) {

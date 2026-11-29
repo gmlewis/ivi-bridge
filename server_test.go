@@ -202,3 +202,48 @@ func TestTouchscreenJobInference(t *testing.T) {
 		t.Fatalf("expected ~4h remaining (14400s), got %ds", job.EstimatedLeftSec)
 	}
 }
+
+func TestHistoryPrintedAndRemove(t *testing.T) {
+	statePath := t.TempDir() + "/history.json"
+	ivi := NewIVIClient("http://127.0.0.1:8080", true, false, "")
+	bridge := NewBridgeServer(ivi, "", true, true, statePath)
+	t1 := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 11, 28, 13, 0, 0, 0, time.UTC)
+	bridge.recordUpload(UploadRecord{Timestamp: t1, SentName: "part_a.gcode", SizeBytes: 100})
+	bridge.recordUpload(UploadRecord{Timestamp: t2, SentName: "part_b.gcode", SizeBytes: 200})
+
+	ts := httptest.NewServer(bridge.Handler())
+	defer ts.Close()
+
+	// 1. Toggle part_a as printed.
+	resp, err := http.Post(ts.URL+"/api/ivi/history/printed", "application/json",
+		strings.NewReader(`{"sent_name":"part_a.gcode","timestamp":"`+t1.Format(time.RFC3339Nano)+`"}`))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/ivi/history/printed failed: err=%v status=%v", err, resp)
+	}
+	resp.Body.Close()
+
+	// 2. Reload from StateFile and verify printed=true persisted.
+	reloaded := NewBridgeServer(ivi, "", true, true, statePath)
+	hist := reloaded.getHistory()
+	if len(hist) != 2 || !hist[1].Printed || hist[0].Printed {
+		t.Fatalf("expected part_a printed=true and part_b printed=false, got %+v", hist)
+	}
+
+	// 3. Remove part_b from history.
+	resp, err = http.Post(ts.URL+"/api/ivi/history/remove", "application/json",
+		strings.NewReader(`{"sent_name":"part_b.gcode","timestamp":"`+t2.Format(time.RFC3339Nano)+`"}`))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/ivi/history/remove failed: err=%v status=%v", err, resp)
+	}
+	resp.Body.Close()
+
+	// 4. Verify part_b is gone from history, part_a remains printed, and seenNames still protects part_b.
+	hist = bridge.getHistory()
+	if len(hist) != 1 || hist[0].SentName != "part_a.gcode" || !hist[0].Printed {
+		t.Fatalf("unexpected history after remove: %+v", hist)
+	}
+	if _, renamed := bridge.chooseFilename("part_b.gcode", t2.Add(time.Minute)); !renamed {
+		t.Fatalf("expected removed filename part_b.gcode to still trigger unique-names protection")
+	}
+}

@@ -95,6 +95,13 @@ const dashboardHTML = `<!doctype html>
   table { width:100%; border-collapse:collapse; font-size:12px; }
   th, td { text-align:left; padding:7px 8px; border-bottom:1px solid var(--border); }
   th { color:var(--muted); font-weight:600; }
+  .hist-actions { display:flex; gap:5px; white-space:nowrap; }
+  .btn-printed { background:#000000; border:1px solid #30363d; color:#8b949e; padding:3px 8px; font-size:11px; border-radius:6px; cursor:pointer; font-weight:600; }
+  .btn-printed:hover { border-color:#3fb950; color:#e6edf3; }
+  .btn-printed.is-printed { background:#1f6f3b; border-color:#3fb950; color:#ffffff; }
+  .btn-remove { background:#211214; border:1px solid #6e2b2f; color:#ff7b72; padding:3px 8px; font-size:11px; border-radius:6px; cursor:pointer; font-weight:600; }
+  .btn-remove:hover { border-color:#f85149; }
+  .btn-remove.armed { background:#da3633; border-color:#ff7b72; color:#ffffff; }
   code { background:#0d1117; padding:2px 5px; border-radius:4px; font-size:11.5px; }
   #toast { position:fixed; bottom:16px; right:16px; background:#1f2630; border:1px solid var(--border); color:var(--text); padding:9px 14px; border-radius:8px; font-size:12.5px; box-shadow:0 8px 24px rgba(0,0,0,.45); display:none; z-index:99; }
 </style>
@@ -283,11 +290,21 @@ const dashboardHTML = `<!doctype html>
         <input type="file" id="fileInput" accept=".gcode,.gco,.g" style="display:none">
       </div>
       <div id="uploadMsg" style="margin-top:8px;font-size:12px;"></div>
-      <div class="label" style="margin:12px 0 6px;">Recent Uploads</div>
-      <div style="max-height:175px;overflow-y:auto;">
+      <div class="card-hd" style="margin:12px 0 6px;">
+        <div class="label" id="histTitle">Upload History</div>
+        <div class="row" style="gap:4px;">
+          <span style="font-size:11px;color:var(--muted);">Sort by:</span>
+          <button class="btn sm sort-btn active" id="sortRecent" onclick="setHistorySort('recent')">Recent</button>
+          <button class="btn sm sort-btn" id="sortName" onclick="setHistorySort('name')">Name</button>
+          <button class="btn sm sort-btn" id="sortTime" onclick="setHistorySort('time')">Print Time</button>
+          <button class="btn sm sort-btn" id="sortUnprinted" onclick="setHistorySort('unprinted')">Unprinted</button>
+          <button class="btn sm sort-btn" id="sortReverse" onclick="toggleHistoryReverse()">⇅ Reverse</button>
+        </div>
+      </div>
+      <div style="max-height:220px;overflow-y:auto;">
         <table>
-          <thead><tr><th>Time</th><th>File</th><th>Temps</th><th>Lines</th><th>Size</th></tr></thead>
-          <tbody id="histBody"><tr><td colspan="5" style="color:var(--muted)">Loading...</td></tr></tbody>
+          <thead><tr><th>Uploaded (ET)</th><th>File</th><th>Temps</th><th>Lines</th><th>Size</th><th>Actions</th></tr></thead>
+          <tbody id="histBody"><tr><td colspan="6" style="color:var(--muted)">Loading...</td></tr></tbody>
         </table>
       </div>
     </div>
@@ -300,6 +317,146 @@ let step = 10;
 let lastNozzleActual = 0;
 let tempHistory = [];
 const MAX_PTS = 90;
+let armedRemoveKey = '';
+let armedRemoveTid = null;
+let lastHistoryItems = [];
+let historySort = 'recent';
+let historyReverse = false;
+
+function formatEasternTime(iso) {
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso || '';
+    return new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/New_York',
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true
+    }).format(d) + ' ET';
+  } catch (_) {
+    return iso || '';
+  }
+}
+
+function estPrintSeconds(h) {
+  if (h && h.meta && h.meta.est_time_sec > 0) return h.meta.est_time_sec;
+  const name = String((h && h.sent_name) || '');
+  const m = name.match(/(?:_|-)((?:\d+d)?(?:\d+h)?(?:\d+m)?(?:\d+s)?)(?:_|\.)/i);
+  if (!m || !m[1]) return 0;
+  let sec = 0;
+  const re = /(\d+)([dhms])/gi;
+  let part;
+  while ((part = re.exec(m[1])) !== null) {
+    const v = parseInt(part[1], 10);
+    const u = part[2].toLowerCase();
+    if (u === 'd') sec += v * 86400;
+    else if (u === 'h') sec += v * 3600;
+    else if (u === 'm') sec += v * 60;
+    else if (u === 's') sec += v;
+  }
+  return sec;
+}
+
+function setHistorySort(mode) {
+  historySort = mode;
+  ['Recent', 'Name', 'Time', 'Unprinted'].forEach(label => {
+    const el = document.getElementById('sort' + label);
+    if (el) el.classList.toggle('active', label.toLowerCase() === mode);
+  });
+  renderHistoryTable();
+}
+
+function toggleHistoryReverse() {
+  historyReverse = !historyReverse;
+  const el = document.getElementById('sortReverse');
+  if (el) el.classList.toggle('active', historyReverse);
+  renderHistoryTable();
+}
+
+function sortedHistoryItems() {
+  const arr = (lastHistoryItems || []).slice();
+  if (historySort === 'name') {
+    arr.sort((a, b) => String(a.sent_name || '').localeCompare(String(b.sent_name || ''), undefined, { sensitivity: 'base' }));
+  } else if (historySort === 'time') {
+    arr.sort((a, b) => {
+      const ta = estPrintSeconds(a) || Number.MAX_SAFE_INTEGER;
+      const tb = estPrintSeconds(b) || Number.MAX_SAFE_INTEGER;
+      if (ta !== tb) return ta - tb;
+      return new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime();
+    });
+  } else if (historySort === 'unprinted') {
+    arr.sort((a, b) => {
+      const pa = a.printed ? 1 : 0;
+      const pb = b.printed ? 1 : 0;
+      if (pa !== pb) return pa - pb;
+      return new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime();
+    });
+  } else {
+    arr.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+  }
+  if (historyReverse) arr.reverse();
+  return arr;
+}
+
+function escAttr(s) {
+  return String(s || '').replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;');
+}
+
+async function togglePrintedByIdx(idx) {
+  const h = sortedHistoryItems()[idx];
+  if (!h) return;
+  const res = await postJSON('/api/ivi/history/printed', { sent_name: h.sent_name, timestamp: h.timestamp });
+  if (res && res.ok) {
+    toast((res.printed ? 'Marked printed: ' : 'Unmarked printed: ') + h.sent_name);
+  }
+}
+
+async function removeHistoryByIdx(idx) {
+  const h = sortedHistoryItems()[idx];
+  if (!h) return;
+  const key = h.timestamp + '|' + h.sent_name;
+  if (armedRemoveKey !== key) {
+    armedRemoveKey = key;
+    clearTimeout(armedRemoveTid);
+    armedRemoveTid = setTimeout(() => { armedRemoveKey = ''; renderHistoryTable(); }, 4000);
+    renderHistoryTable();
+    return;
+  }
+  armedRemoveKey = '';
+  clearTimeout(armedRemoveTid);
+  const res = await postJSON('/api/ivi/history/remove', { sent_name: h.sent_name, timestamp: h.timestamp });
+  if (res && res.ok) {
+    toast('Removed from history: ' + h.sent_name);
+  }
+}
+
+function renderHistoryTable() {
+  const tb = document.getElementById('histBody');
+  const items = sortedHistoryItems();
+  const titleEl = document.getElementById('histTitle');
+  if (titleEl) titleEl.textContent = 'Upload History (' + items.length + ')';
+  if (!items || items.length === 0) {
+    tb.innerHTML = '<tr><td colspan="6" style="color:var(--muted)">No uploads yet.</td></tr>';
+    return;
+  }
+  tb.innerHTML = items.map((h, idx) => {
+    const t = formatEasternTime(h.timestamp);
+    const prof = (h.meta && h.meta.profile) ? ' · ' + h.meta.profile : '';
+    const temps = (h.meta && h.meta.nozzle_temp ? h.meta.nozzle_temp : '-') + '°/' + (h.meta && h.meta.bed_temp ? h.meta.bed_temp : '-') + '°';
+    const kb = (h.size_bytes / 1024).toFixed(0) + ' KB';
+    const warn = (h.meta && h.meta.warnings && h.meta.warnings.length) ? ' <span class="pill warn" title="' + escAttr(h.meta.warnings.join('; ')) + '">!</span>' : '';
+    const key = h.timestamp + '|' + h.sent_name;
+    const isPrinted = !!h.printed;
+    const isArmed = armedRemoveKey === key;
+    const printedCls = isPrinted ? 'btn-printed is-printed' : 'btn-printed';
+    const printedLbl = isPrinted ? '✓ Printed' : 'Printed';
+    const remCls = isArmed ? 'btn-remove armed' : 'btn-remove';
+    const remLbl = isArmed ? 'Confirm?' : 'Remove';
+    return '<tr><td style="white-space:nowrap;">' + escAttr(t + prof) + '</td><td><code>' + escAttr(h.sent_name) + '</code>' + warn + '</td><td>' + temps + '</td><td>' + ((h.meta && h.meta.total_lines) || '-') + '</td><td>' + kb + '</td><td><div class="hist-actions"><button class="' + printedCls + '" onclick="togglePrintedByIdx(' + idx + ')">' + printedLbl + '</button><button class="' + remCls + '" onclick="removeHistoryByIdx(' + idx + ')">' + remLbl + '</button></div></td></tr>';
+  }).join('');
+}
 
 function toast(msg, isErr) {
   const t = document.getElementById('toast');
@@ -580,18 +737,8 @@ async function refresh() {
     }
 
     // History
-    const tb = document.getElementById('histBody');
-    if (!d.history || d.history.length === 0) {
-      tb.innerHTML = '<tr><td colspan="5" style="color:var(--muted)">No uploads yet.</td></tr>';
-    } else {
-      tb.innerHTML = d.history.slice(0, 15).map(h => {
-        const t = new Date(h.timestamp).toLocaleTimeString();
-        const temps = (h.meta.nozzle_temp || '-') + '°/' + (h.meta.bed_temp || '-') + '°';
-        const kb = (h.size_bytes / 1024).toFixed(0) + ' KB';
-        const warn = (h.meta.warnings && h.meta.warnings.length) ? ' <span class="pill warn" title="' + h.meta.warnings.join('; ') + '">!</span>' : '';
-        return '<tr><td>' + t + '</td><td><code>' + h.sent_name + '</code>' + warn + '</td><td>' + temps + '</td><td>' + (h.meta.total_lines || '-') + '</td><td>' + kb + '</td></tr>';
-      }).join('');
-    }
+    lastHistoryItems = d.history || [];
+    renderHistoryTable();
   } catch (e) {
     document.getElementById('statePill').className = 'pill err';
     document.getElementById('statePill').textContent = 'Bridge Offline';

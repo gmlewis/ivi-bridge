@@ -66,11 +66,14 @@ data class UploadRecord(
     val sentName: String,
     val sizeBytes: Long,
     val material: String,
+    val profile: String = "",
+    val estTimeSec: Double = 0.0,
     val nozzleTemp: String,
     val bedTemp: String,
     val minZ: Double,
     val maxZ: Double,
-    val response: String
+    val response: String,
+    val printed: Boolean = false
 )
 
 data class BridgeState(
@@ -160,11 +163,14 @@ object BridgeApi {
                         sentName = h.optString("sent_name"),
                         sizeBytes = h.optLong("size_bytes"),
                         material = meta.optString("material", "PLA"),
+                        profile = meta.optString("profile", ""),
+                        estTimeSec = meta.optDouble("est_time_sec", 0.0),
                         nozzleTemp = meta.optString("nozzle_temp", "?"),
                         bedTemp = meta.optString("bed_temp", "?"),
                         minZ = meta.optDouble("min_z", 0.0),
                         maxZ = meta.optDouble("max_z", 0.0),
-                        response = h.optString("response")
+                        response = h.optString("response"),
+                        printed = h.optBoolean("printed", false)
                     )
                 )
             }
@@ -291,5 +297,16 @@ object BridgeApi {
 
     suspend fun clearHistory(baseUrl: String) {
         requestJson(baseUrl, "/api/ivi/history/clear", "POST", JSONObject(), 5_000)
+    }
+
+    suspend fun toggleHistoryPrinted(baseUrl: String, sentName: String, timestamp: String): Boolean {
+        val body = JSONObject().put("sent_name", sentName).put("timestamp", timestamp)
+        val res = requestJson(baseUrl, "/api/ivi/history/printed", "POST", body, 5_000)
+        return res.optBoolean("printed", false)
+    }
+
+    suspend fun removeHistoryItem(baseUrl: String, sentName: String, timestamp: String) {
+        val body = JSONObject().put("sent_name", sentName).put("timestamp", timestamp)
+        requestJson(baseUrl, "/api/ivi/history/remove", "POST", body, 5_000)
     }
 }
