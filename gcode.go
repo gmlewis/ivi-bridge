@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -88,25 +89,38 @@ func extractPrintProfile(normalized string) string {
 	}
 }
 
+// ZLayerProgress records cumulative print progress at a single printing Z
+// height so live touchscreen Z+E telemetry can be mapped accurately to %
+// completion even on tapered/stepped parts.
+type ZLayerProgress struct {
+	Z       float64 `json:"z"`
+	LinePct float64 `json:"lp"` // 0..100% of executable lines at start of this Z
+	ExtPct  float64 `json:"ep"` // 0..100% of cumulative extrusion at start of this Z
+	LayerE  float64 `json:"le"` // positive filament (mm) extruded within this Z layer
+}
+
 // GCodeMeta summarizes the metadata extracted/generated during G-code transformation.
 type GCodeMeta struct {
-	Transformed    bool     `json:"transformed"`
-	AlreadyReady   bool     `json:"already_ready"`
-	TotalLines     int      `json:"total_lines"`
-	ValidLines     int      `json:"valid_lines"`
-	StrippedM73    int      `json:"stripped_m73"`
-	Material       string   `json:"material"`
-	Profile        string   `json:"profile,omitempty"`
-	NozzleTemp     string   `json:"nozzle_temp"`
-	BedTemp        string   `json:"bed_temp"`
-	EstTimeSec     float64  `json:"est_time_sec,omitempty"`
-	MinX           float64  `json:"min_x"`
-	MaxX           float64 `json:"max_x"`
-	MinY           float64 `json:"min_y"`
-	MaxY           float64 `json:"max_y"`
-	MinZ           float64  `json:"min_z"`
-	MaxZ           float64  `json:"max_z"`
-	Warnings       []string `json:"warnings,omitempty"`
+	Transformed    bool             `json:"transformed"`
+	AlreadyReady   bool             `json:"already_ready"`
+	TotalLines     int              `json:"total_lines"`
+	ValidLines     int              `json:"valid_lines"`
+	StrippedM73    int              `json:"stripped_m73"`
+	Material       string           `json:"material"`
+	Profile        string           `json:"profile,omitempty"`
+	NozzleTemp     string           `json:"nozzle_temp"`
+	BedTemp        string           `json:"bed_temp"`
+	EstTimeSec     float64          `json:"est_time_sec,omitempty"`
+	MinX           float64          `json:"min_x"`
+	MaxX           float64          `json:"max_x"`
+	MinY           float64          `json:"min_y"`
+	MaxY           float64          `json:"max_y"`
+	MinZ           float64          `json:"min_z"`
+	MaxZ           float64          `json:"max_z"`
+	PrintMaxZ      float64          `json:"print_max_z,omitempty"`
+	TotalExtMM     float64          `json:"total_ext_mm,omitempty"`
+	ZProfile       []ZLayerProgress `json:"z_profile,omitempty"`
+	Warnings       []string         `json:"warnings,omitempty"`
 }
 
 // ensureStartReprime checks whether the file has a large end-of-print
@@ -216,27 +230,93 @@ func firstTemp(lines []string, codes ...string) string {
 	return ""
 }
 
-func computeBounds(lines []string) (minX, maxX, minY, maxY, minZ, maxZ float64) {
+type gcodeBoundsProfile struct {
+	minX, maxX, minY, maxY, minZ, maxZ float64
+	printMaxZ                          float64
+	totalExtMM                         float64
+	zProfile                           []ZLayerProgress
+}
+
+func round2(v float64) float64 {
+	return math.Round(v*100) / 100
+}
+
+func computeBoundsAndProfile(lines []string) gcodeBoundsProfile {
+	var res gcodeBoundsProfile
 	seenX, seenY, seenZ := false, false, false
-	inStart := false
+	inStart, inEnd := false, false
+	absPos, absE := true, true
+	curZ, curE, cumExt := 0.0, 0.0, 0.0
+
+	type zBucket struct {
+		z         float64
+		firstLine int
+		startExt  float64
+		layerE    float64
+	}
+	buckets := make(map[int]*zBucket)
+	execLines := 0
+
 	for _, ln := range lines {
 		s := strings.TrimSpace(ln)
-		if strings.Contains(s, ";Start GCode begin") {
+		lower := strings.ToLower(s)
+		if strings.Contains(lower, ";start gcode begin") {
 			inStart = true
 			continue
 		}
-		if strings.Contains(s, ";Start GCode end") {
+		if strings.Contains(lower, ";start gcode end") {
 			inStart = false
 			continue
 		}
-		if inStart || s == "" || strings.HasPrefix(s, ";") {
+		if strings.Contains(lower, ";end gcode begin") {
+			inEnd = true
 			continue
 		}
-		fields := strings.Fields(s)
-		if len(fields) == 0 || (fields[0] != "G0" && fields[0] != "G1") {
+		if strings.Contains(lower, ";end of gcode") {
+			inEnd = false
 			continue
 		}
-		rest := s[len(fields[0]):]
+		if s == "" || strings.HasPrefix(s, ";") {
+			continue
+		}
+		execLines++
+		if inStart || inEnd {
+			continue
+		}
+		code := s
+		if c := strings.IndexByte(code, ';'); c >= 0 {
+			code = strings.TrimSpace(code[:c])
+		}
+		fields := strings.Fields(code)
+		if len(fields) == 0 {
+			continue
+		}
+		cmd := fields[0]
+		switch cmd {
+		case "G90":
+			absPos = true
+			continue
+		case "G91":
+			absPos = false
+			continue
+		case "M82":
+			absE = true
+			continue
+		case "M83":
+			absE = false
+			continue
+		case "G92":
+			if em := reExtrudeE.FindStringSubmatch(code[len(cmd):]); len(em) == 2 {
+				if v, err := strconv.ParseFloat(em[1], 64); err == nil {
+					curE = v
+				}
+			}
+			continue
+		}
+		if cmd != "G0" && cmd != "G1" {
+			continue
+		}
+		rest := code[len(cmd):]
 		matches := reAxis.FindAllStringSubmatch(rest, -1)
 		for _, m := range matches {
 			v, err := strconv.ParseFloat(m[2], 64)
@@ -245,30 +325,123 @@ func computeBounds(lines []string) (minX, maxX, minY, maxY, minZ, maxZ float64) 
 			}
 			switch m[1] {
 			case "X":
-				if !seenX {
-					minX, maxX, seenX = v, v, true
-				} else {
-					minX = math.Min(minX, v)
-					maxX = math.Max(maxX, v)
+				if absPos {
+					if !seenX {
+						res.minX, res.maxX, seenX = v, v, true
+					} else {
+						res.minX = math.Min(res.minX, v)
+						res.maxX = math.Max(res.maxX, v)
+					}
 				}
 			case "Y":
-				if !seenY {
-					minY, maxY, seenY = v, v, true
-				} else {
-					minY = math.Min(minY, v)
-					maxY = math.Max(maxY, v)
+				if absPos {
+					if !seenY {
+						res.minY, res.maxY, seenY = v, v, true
+					} else {
+						res.minY = math.Min(res.minY, v)
+						res.maxY = math.Max(res.maxY, v)
+					}
 				}
 			case "Z":
-				if !seenZ {
-					minZ, maxZ, seenZ = v, v, true
+				if absPos {
+					curZ = v
 				} else {
-					minZ = math.Min(minZ, v)
-					maxZ = math.Max(maxZ, v)
+					curZ += v
+				}
+				if !seenZ {
+					res.minZ, res.maxZ, seenZ = curZ, curZ, true
+				} else {
+					res.minZ = math.Min(res.minZ, curZ)
+					res.maxZ = math.Max(res.maxZ, curZ)
+				}
+			}
+		}
+		if em := reExtrudeE.FindStringSubmatch(rest); len(em) == 2 {
+			if eVal, err := strconv.ParseFloat(em[1], 64); err == nil {
+				var dE float64
+				if absE {
+					dE = eVal - curE
+					curE = eVal
+				} else {
+					dE = eVal
+					curE += eVal
+				}
+				if dE > 0.0001 && curZ >= 0 && curZ < 220 {
+					if curZ > res.printMaxZ {
+						res.printMaxZ = curZ
+					}
+					zKey := int(math.Round(curZ * 100))
+					b, ok := buckets[zKey]
+					if !ok {
+						b = &zBucket{
+							z:         float64(zKey) / 100.0,
+							firstLine: execLines,
+							startExt:  cumExt,
+						}
+						buckets[zKey] = b
+					}
+					b.layerE += dE
+					cumExt += dE
 				}
 			}
 		}
 	}
-	return
+
+	res.totalExtMM = round2(cumExt)
+	if len(buckets) > 0 && cumExt > 0 && execLines > 0 {
+		keys := make([]int, 0, len(buckets))
+		for k := range buckets {
+			keys = append(keys, k)
+		}
+		sort.Ints(keys)
+		full := make([]ZLayerProgress, 0, len(keys))
+		for _, k := range keys {
+			b := buckets[k]
+			full = append(full, ZLayerProgress{
+				Z:       b.z,
+				LinePct: round2(float64(b.firstLine) / float64(execLines) * 100.0),
+				ExtPct:  round2(b.startExt / cumExt * 100.0),
+				LayerE:  round2(b.layerE),
+			})
+		}
+		// Keep history.json compact: cap at ~120 evenly-spaced Z milestones
+		// while preserving exact first and last layers.
+		const maxProfilePts = 120
+		if len(full) <= maxProfilePts {
+			res.zProfile = full
+		} else {
+			sampled := make([]ZLayerProgress, 0, maxProfilePts)
+			step := float64(len(full)-1) / float64(maxProfilePts-1)
+			prevIdx := -1
+			for i := 0; i < maxProfilePts; i++ {
+				idx := int(math.Round(float64(i) * step))
+				if idx >= len(full) {
+					idx = len(full) - 1
+				}
+				if idx == prevIdx {
+					continue
+				}
+				pt := full[idx]
+				// Sum LayerE from idx up to next sampled index for accurate interpolation.
+				nextIdx := len(full)
+				if i+1 < maxProfilePts {
+					ni := int(math.Round(float64(i+1) * step))
+					if ni > idx && ni < len(full) {
+						nextIdx = ni
+					}
+				}
+				sumE := 0.0
+				for j := idx; j < nextIdx; j++ {
+					sumE += full[j].LayerE
+				}
+				pt.LayerE = round2(sumE)
+				sampled = append(sampled, pt)
+				prevIdx = idx
+			}
+			res.zProfile = sampled
+		}
+	}
+	return res
 }
 
 func fmtFloat(v float64) string {
@@ -342,7 +515,13 @@ func TransformGCode(raw []byte, now time.Time) ([]byte, GCodeMeta, error) {
 			if m := reMaterialHdr.FindStringSubmatch(oldHdr); len(m) == 2 {
 				meta.Material = m[1]
 			}
-			meta.MinX, meta.MaxX, meta.MinY, meta.MaxY, meta.MinZ, meta.MaxZ = computeBounds(lines[he+1:])
+			bp := computeBoundsAndProfile(lines[he+1:])
+			meta.MinX, meta.MaxX = bp.minX, bp.maxX
+			meta.MinY, meta.MaxY = bp.minY, bp.maxY
+			meta.MinZ, meta.MaxZ = bp.minZ, bp.maxZ
+			meta.PrintMaxZ = bp.printMaxZ
+			meta.TotalExtMM = bp.totalExtMM
+			meta.ZProfile = bp.zProfile
 			return raw, meta, nil
 		}
 	}
@@ -417,7 +596,8 @@ func TransformGCode(raw []byte, now time.Time) ([]byte, GCodeMeta, error) {
 		material = strings.Trim(m[1], `"`)
 	}
 
-	minX, maxX, minY, maxY, minZ, maxZ := computeBounds(body)
+	bp := computeBoundsAndProfile(body)
+	minX, maxX, minY, maxY, minZ, maxZ := bp.minX, bp.maxX, bp.minY, bp.maxY, bp.minZ, bp.maxZ
 
 	// Extract real estimated printing time, layer height, and filament length
 	// from OrcaSlicer's header/footer comments (falling back to safe defaults).
@@ -507,6 +687,9 @@ func TransformGCode(raw []byte, now time.Time) ([]byte, GCodeMeta, error) {
 		MaxY:        maxY,
 		MinZ:        minZ,
 		MaxZ:        maxZ,
+		PrintMaxZ:   bp.printMaxZ,
+		TotalExtMM:  bp.totalExtMM,
+		ZProfile:    bp.zProfile,
 		Warnings:    primeWarnings,
 	}
 	return []byte(strings.Join(out, "\n")), meta, nil

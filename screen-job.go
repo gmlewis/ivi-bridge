@@ -51,6 +51,83 @@ func recordEstDurationSec(rec UploadRecord) float64 {
 	return estimateDurationFromFilename(rec.SentName)
 }
 
+func zProfilePctAt(p ZLayerProgress) float64 {
+	return 0.5*p.LinePct + 0.5*p.ExtPct
+}
+
+// lookupZProfilePct maps live printing Z and within-layer extruded filament
+// (layerE) onto a G-code's precomputed ZProfile for accurate, non-linear %
+// completion that matches the IVI touchscreen even on tapered/stepped parts.
+func lookupZProfilePct(profile []ZLayerProgress, z, layerE float64) (float64, bool) {
+	n := len(profile)
+	if n == 0 || z < 0 || z >= 200 {
+		return 0, false
+	}
+	clampPct := func(v float64) float64 {
+		if v < 0 {
+			return 0
+		}
+		if v > 99.5 {
+			return 99.5
+		}
+		return v
+	}
+	if n == 1 {
+		base := zProfilePctAt(profile[0])
+		if profile[0].LayerE > 0.1 && layerE > 0 {
+			frac := math.Min(0.98, layerE/profile[0].LayerE)
+			return clampPct(base + frac*(99.5-base)), true
+		}
+		return clampPct(base), true
+	}
+	// At or above the final layer.
+	last := profile[n-1]
+	if z >= last.Z-0.05 {
+		base := zProfilePctAt(last)
+		if last.LayerE > 0.1 && layerE > 0 {
+			frac := math.Min(0.98, layerE/last.LayerE)
+			return clampPct(base + frac*(99.5-base)), true
+		}
+		return clampPct(math.Max(base, 99.0)), true
+	}
+	// Below first layer.
+	if z < profile[0].Z-0.05 {
+		if profile[0].Z > 0 {
+			return clampPct((z / profile[0].Z) * zProfilePctAt(profile[0])), true
+		}
+		return 0, true
+	}
+	// Locate bracket [profile[i], profile[i+1]].
+	idx := 0
+	for i := 0; i < n-1; i++ {
+		if z >= profile[i].Z-0.05 && z < profile[i+1].Z-0.05 {
+			idx = i
+			break
+		}
+	}
+	p0 := profile[idx]
+	p1 := profile[idx+1]
+	pct0 := zProfilePctAt(p0)
+	pct1 := zProfilePctAt(p1)
+	if math.Abs(z-p0.Z) <= 0.05 && p0.LayerE > 0.1 && layerE > 0 {
+		frac := math.Min(0.98, layerE/p0.LayerE)
+		return clampPct(pct0 + frac*(pct1-pct0)), true
+	}
+	dz := p1.Z - p0.Z
+	if dz > 0.001 {
+		frac := math.Max(0, math.Min(1, (z-p0.Z)/dz))
+		return clampPct(pct0 + frac*(pct1-pct0)), true
+	}
+	return clampPct(pct0), true
+}
+
+func effectiveMaxZ(meta GCodeMeta) float64 {
+	if meta.PrintMaxZ > 0.1 {
+		return meta.PrintMaxZ
+	}
+	return meta.MaxZ
+}
+
 // ScreenPrintTiming returns when the current touchscreen print began and
 // whether the IDLE -> WORKING_SCREEN transition was directly observed.
 func (sc *SerialController) ScreenPrintTiming() (time.Time, bool) {
@@ -108,7 +185,8 @@ func (s *BridgeServer) inferTouchscreenJob(ss SerialState) *PrintJobStatus {
 				if pass == 0 && (rec.Printed || rec.PrintStatus == "printed") {
 					continue
 				}
-				if rec.Meta.MaxZ > 0 && ss.Z > rec.Meta.MaxZ+1.5 && ss.Z < 200 {
+				maxZ := effectiveMaxZ(rec.Meta)
+				if maxZ > 0 && ss.Z > maxZ+1.5 && ss.Z < 200 {
 					continue
 				}
 				if ss.BedTarget > 0 && rec.Meta.BedTemp != "" {
@@ -143,7 +221,8 @@ func (s *BridgeServer) inferTouchscreenJob(ss SerialState) *PrintJobStatus {
 
 	job.FileName = matched.SentName
 	job.TotalLines = matched.Meta.TotalLines
-	job.MaxZ = matched.Meta.MaxZ
+	effMaxZ := effectiveMaxZ(matched.Meta)
+	job.MaxZ = effMaxZ
 
 	estSec := recordEstDurationSec(*matched)
 	if estSec > 0 {
@@ -151,10 +230,16 @@ func (s *BridgeServer) inferTouchscreenJob(ss SerialState) *PrintJobStatus {
 	}
 
 	// Z-height progress (valid once printing on bed, Z < 200mm to exclude home Z=234mm).
-	hasZ := matched.Meta.MaxZ > 0.5 && ss.Z >= 0 && ss.Z < 200
+	// Prefer the exact precomputed ZProfile (with live within-layer E interpolation)
+	// when available; otherwise fall back to linear Z / effMaxZ.
+	profilePct, hasProfile := lookupZProfilePct(matched.Meta.ZProfile, ss.Z, ss.ScreenLayerE)
+	hasZ := effMaxZ > 0.5 && ss.Z >= 0 && ss.Z < 200
 	zPct := 0.0
-	if hasZ {
-		zPct = (ss.Z / matched.Meta.MaxZ) * 100.0
+	if hasProfile {
+		zPct = profilePct
+		hasZ = true
+	} else if hasZ {
+		zPct = (ss.Z / effMaxZ) * 100.0
 		if zPct > 99.5 {
 			zPct = 99.5
 		}
@@ -165,8 +250,10 @@ func (s *BridgeServer) inferTouchscreenJob(ss SerialState) *PrintJobStatus {
 
 	// Determine best elapsed time:
 	// 1. If we directly observed IDLE -> WORKING_SCREEN, use that exact start time.
-	// 2. Otherwise (e.g. ivi-bridge restarted mid-print), if the file was uploaded
-	//    recently (within 1.5x estSec), use upload timestamp as approximate start.
+	// 2. Otherwise (e.g. ivi-bridge restarted mid-print), only fall back to the
+	//    upload timestamp if it is consistent with live Z progress (within 25%);
+	//    an older file uploaded hours earlier must use live Z progress instead
+	//    of pretending the print started when it was uploaded!
 	effectiveStart := startedAt
 	hasReliableStart := observed && !startedAt.IsZero()
 	if !hasReliableStart && !matched.Timestamp.IsZero() {
@@ -176,8 +263,17 @@ func (s *BridgeServer) inferTouchscreenJob(ss SerialState) *PrintJobStatus {
 			maxAge = math.Max(estSec*1.5, 3600.0)
 		}
 		if age >= 0 && age <= maxAge {
-			effectiveStart = matched.Timestamp
-			hasReliableStart = true
+			consistentWithZ := true
+			if hasZ && estSec > 0 {
+				uploadPct := math.Min(99.5, (age/estSec)*100.0)
+				if math.Abs(uploadPct-zPct) > 25.0 {
+					consistentWithZ = false
+				}
+			}
+			if consistentWithZ {
+				effectiveStart = matched.Timestamp
+				hasReliableStart = true
+			}
 		}
 	}
 	if !effectiveStart.IsZero() {
@@ -185,7 +281,38 @@ func (s *BridgeServer) inferTouchscreenJob(ss SerialState) *PrintJobStatus {
 		job.ElapsedSec = int(math.Max(0, now.Sub(effectiveStart).Seconds()))
 	}
 
-	if estSec > 0 {
+	// Self-calibrating remaining time helper: blends OrcaSlicer's estimate at
+	// very low completion (<15%) smoothly into actual observed pace.
+	calcRemainingSec := func(pct float64) int {
+		remByEst := 0.0
+		if estSec > 0 {
+			remByEst = estSec * math.Max(0, 1.0-pct/100.0)
+		}
+		if hasReliableStart && job.ElapsedSec > 30 && pct >= 2.0 {
+			remByPace := float64(job.ElapsedSec) * (100.0 - pct) / pct
+			if estSec <= 0 || pct >= 15.0 {
+				return int(math.Round(math.Max(0, remByPace)))
+			}
+			w := (pct - 2.0) / 13.0
+			return int(math.Round(math.Max(0, (1.0-w)*remByEst+w*remByPace)))
+		}
+		if estSec > 0 {
+			return int(math.Round(math.Max(0, remByEst)))
+		}
+		return 0
+	}
+
+	if hasProfile && ss.Z > 0.05 {
+		// Exact geometry-aware ZProfile + live within-layer E interpolation.
+		job.Completion = profilePct
+		job.EstimatedLeftSec = calcRemainingSec(profilePct)
+		if !hasReliableStart && estSec > 0 {
+			job.ElapsedSec = int(math.Round(estSec * (profilePct / 100.0)))
+		}
+		if job.EstimatedLeftSec > 0 {
+			job.EstFinishAt = now.Add(time.Duration(job.EstimatedLeftSec) * time.Second)
+		}
+	} else if estSec > 0 {
 		tPct := 0.0
 		if hasReliableStart {
 			tPct = (float64(job.ElapsedSec) / estSec) * 100.0
@@ -195,14 +322,15 @@ func (s *BridgeServer) inferTouchscreenJob(ss SerialState) *PrintJobStatus {
 		}
 		switch {
 		case hasReliableStart && hasZ && ss.Z > 0.3:
-			// Blend OrcaSlicer's time estimate (65%) with live Z progress (35%)
-			// so ETA tracks both geometry complexity and real-world speed.
-			pct := 0.65*tPct + 0.35*zPct
+			// Physical Z height is ground truth; if the printer is running
+			// significantly faster than OrcaSlicer's estimate, trust Z directly
+			// instead of letting a conservative slicer estimate drag % down.
+			pct := 0.25*tPct + 0.75*zPct
+			if zPct > tPct+5.0 {
+				pct = zPct
+			}
 			job.Completion = pct
-			remByTime := math.Max(0, estSec-float64(job.ElapsedSec))
-			remByZ := estSec * math.Max(0, 1.0-zPct/100.0)
-			left := 0.65*remByTime + 0.35*remByZ
-			job.EstimatedLeftSec = int(math.Round(left))
+			job.EstimatedLeftSec = calcRemainingSec(pct)
 		case hasReliableStart:
 			job.Completion = tPct
 			job.EstimatedLeftSec = int(math.Round(math.Max(0, estSec-float64(job.ElapsedSec))))

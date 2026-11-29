@@ -201,6 +201,61 @@ func TestTouchscreenJobInference(t *testing.T) {
 	if job.EstimatedLeftSec < 12000 || job.EstimatedLeftSec > 17000 {
 		t.Fatalf("expected ~4h remaining (14400s), got %ds", job.EstimatedLeftSec)
 	}
+
+	// An older file uploaded 8h ago that just started printing (Z=0.8 / 10.0 mm)
+	// must NOT treat the 8h-old upload timestamp as the print start time.
+	bridge.recordUpload(UploadRecord{
+		Timestamp:   now.Add(-8 * time.Hour),
+		SentName:    "ACT-MOTOR-PLATE_PLA_7h43m.gcode",
+		PrintStatus: "printing",
+		Meta:        GCodeMeta{TotalLines: 375975, MaxZ: 10.0, BedTemp: "60", EstTimeSec: 27756},
+	})
+	job2 := bridge.inferTouchscreenJob(SerialState{
+		Connected:     true,
+		WorkingStatus: "WORKING_SCREEN",
+		Z:             0.8,
+		BedTarget:     60,
+	})
+	if job2 == nil || job2.FileName != "ACT-MOTOR-PLATE_PLA_7h43m.gcode" {
+		t.Fatalf("expected ACT-MOTOR-PLATE, got %+v", job2)
+	}
+	if job2.Completion < 7.0 || job2.Completion > 9.0 {
+		t.Fatalf("expected ~8%% completion from Z height (not 67%% from stale upload time), got %.1f%%", job2.Completion)
+	}
+
+	// With ZProfile + live within-layer E interpolation, a tapered part reports
+	// exact non-linear completion and self-calibrated ETA.
+	bridge.recordUpload(UploadRecord{
+		Timestamp:   now.Add(-4 * time.Hour),
+		SentName:    "ACT-OUTPUT-COVER_PLA_6h32m.gcode",
+		PrintStatus: "printing",
+		Meta: GCodeMeta{
+			TotalLines: 300000,
+			MaxZ:       10.0,
+			PrintMaxZ:  8.0,
+			BedTemp:    "60",
+			EstTimeSec: 23500,
+			ZProfile: []ZLayerProgress{
+				{Z: 0.2, LinePct: 0, ExtPct: 0, LayerE: 50},
+				{Z: 4.0, LinePct: 55, ExtPct: 55, LayerE: 40},
+				{Z: 7.4, LinePct: 92, ExtPct: 92, LayerE: 20},
+				{Z: 8.0, LinePct: 98, ExtPct: 98, LayerE: 10},
+			},
+		},
+	})
+	job3 := bridge.inferTouchscreenJob(SerialState{
+		Connected:     true,
+		WorkingStatus: "WORKING_SCREEN",
+		Z:             7.4,
+		ScreenLayerE:  10.0, // halfway through Z=7.4 layer -> ~95%
+		BedTarget:     60,
+	})
+	if job3 == nil || job3.Completion < 94.0 || job3.Completion > 96.5 {
+		t.Fatalf("expected ~95%% completion from ZProfile+E, got %+v", job3)
+	}
+	if job3.MaxZ != 8.0 {
+		t.Fatalf("expected PrintMaxZ=8.0, got %.2f", job3.MaxZ)
+	}
 }
 
 func TestHistoryPrintedAndRemove(t *testing.T) {

@@ -46,6 +46,8 @@ type SerialState struct {
 	Y             float64       `json:"y"`
 	Z             float64       `json:"z"`
 	E             float64       `json:"e"`
+	ScreenLayerE  float64       `json:"screen_layer_e,omitempty"`
+	ScreenTotalE  float64       `json:"screen_total_e,omitempty"`
 	LastUpdate    time.Time     `json:"last_update,omitempty"`
 	LastError     string          `json:"last_error,omitempty"`
 	PrintJob      *PrintJobStatus `json:"print_job,omitempty"`
@@ -75,6 +77,11 @@ type SerialController struct {
 	printDoneCh          chan struct{}
 	screenPrintStartedAt  time.Time
 	screenPrintObserved   bool // true if IDLE -> WORKING_SCREEN transition was directly observed
+	screenLayerZ          float64
+	screenLayerE          float64
+	screenTotalE          float64
+	screenLastE           float64
+	screenHasLastE        bool
 	OnScreenPrintFinished func()
 }
 
@@ -401,6 +408,27 @@ func (sc *SerialController) parseLineLocked(line string) {
 		if v, err := strconv.ParseFloat(m[4], 64); err == nil {
 			sc.state.E = v
 		}
+		if sc.state.WorkingStatus != "" && sc.state.WorkingStatus != "IDLE" && !sc.printActive && sc.state.Z > 0 && sc.state.Z < 200 {
+			if !sc.screenHasLastE || absFloat(sc.state.Z-sc.screenLayerZ) > 0.05 {
+				sc.screenLayerZ = sc.state.Z
+				sc.screenLayerE = 0
+				sc.screenLastE = sc.state.E
+				sc.screenHasLastE = true
+			} else {
+				dE := sc.state.E - sc.screenLastE
+				if dE > 0 && dE < 100 {
+					sc.screenLayerE += dE
+					sc.screenTotalE += dE
+				} else if sc.state.E < sc.screenLastE && sc.state.E > 0 && sc.state.E < 20 {
+					// Likely G92 E0 reset mid-layer; count extrusion since reset.
+					sc.screenLayerE += sc.state.E
+					sc.screenTotalE += sc.state.E
+				}
+				sc.screenLastE = sc.state.E
+			}
+			sc.state.ScreenLayerE = sc.screenLayerE
+			sc.state.ScreenTotalE = sc.screenTotalE
+		}
 		sc.updateAtHomeLocked()
 		sc.state.LastUpdate = now
 	}
@@ -434,6 +462,13 @@ func (sc *SerialController) parseLineLocked(line string) {
 			wasScreen := prev != "" && prev != "IDLE" && !sc.printActive
 			sc.screenPrintStartedAt = time.Time{}
 			sc.screenPrintObserved = false
+			sc.screenLayerZ = 0
+			sc.screenLayerE = 0
+			sc.screenTotalE = 0
+			sc.screenLastE = 0
+			sc.screenHasLastE = false
+			sc.state.ScreenLayerE = 0
+			sc.state.ScreenTotalE = 0
 			if wasScreen && sc.OnScreenPrintFinished != nil {
 				go sc.OnScreenPrintFinished()
 			}
