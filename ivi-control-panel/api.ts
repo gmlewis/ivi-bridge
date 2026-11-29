@@ -28,6 +28,7 @@ export interface UploadRecord {
 	meta: GCodeMeta;
 	response: string;
 	printed?: boolean;
+	print_status?: '' | 'printing' | 'printed';
 }
 
 export interface PrinterStatus {
@@ -177,7 +178,7 @@ export async function toggleHistoryPrinted(
 	baseUrl: string,
 	sentName: string,
 	timestamp: string,
-): Promise<{ ok: boolean; printed: boolean; history: UploadRecord[] }> {
+): Promise<{ ok: boolean; print_status: string; printed: boolean; history: UploadRecord[] }> {
 	return postJson(baseUrl, '/api/ivi/history/printed', {
 		sent_name: sentName,
 		timestamp,

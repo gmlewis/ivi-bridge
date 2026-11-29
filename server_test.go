@@ -215,18 +215,29 @@ func TestHistoryPrintedAndRemove(t *testing.T) {
 	ts := httptest.NewServer(bridge.Handler())
 	defer ts.Close()
 
-	// 1. Toggle part_a as printed.
+	// 1. First tap cycles part_a: "" -> "printing" (and pins it as active touchscreen job).
 	resp, err := http.Post(ts.URL+"/api/ivi/history/printed", "application/json",
 		strings.NewReader(`{"sent_name":"part_a.gcode","timestamp":"`+t1.Format(time.RFC3339Nano)+`"}`))
 	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("POST /api/ivi/history/printed failed: err=%v status=%v", err, resp)
+		t.Fatalf("POST /api/ivi/history/printed (1st tap) failed: err=%v status=%v", err, resp)
+	}
+	resp.Body.Close()
+	if hist := bridge.getHistory(); hist[1].PrintStatus != "printing" || hist[1].Printed {
+		t.Fatalf("expected part_a print_status=printing, got %+v", hist[1])
+	}
+
+	// 2. Second tap cycles part_a: "printing" -> "printed".
+	resp, err = http.Post(ts.URL+"/api/ivi/history/printed", "application/json",
+		strings.NewReader(`{"sent_name":"part_a.gcode","timestamp":"`+t1.Format(time.RFC3339Nano)+`"}`))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/ivi/history/printed (2nd tap) failed: err=%v status=%v", err, resp)
 	}
 	resp.Body.Close()
 
-	// 2. Reload from StateFile and verify printed=true persisted.
+	// 3. Reload from StateFile and verify printed=true persisted.
 	reloaded := NewBridgeServer(ivi, "", true, true, statePath)
 	hist := reloaded.getHistory()
-	if len(hist) != 2 || !hist[1].Printed || hist[0].Printed {
+	if len(hist) != 2 || !hist[1].Printed || hist[1].PrintStatus != "printed" || hist[0].Printed {
 		t.Fatalf("expected part_a printed=true and part_b printed=false, got %+v", hist)
 	}
 

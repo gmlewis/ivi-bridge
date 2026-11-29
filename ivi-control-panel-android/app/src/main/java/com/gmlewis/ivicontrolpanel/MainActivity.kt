@@ -863,10 +863,13 @@ private fun IviControlPanelApp() {
                         runAction("Cleared upload history", allowWhilePrinting = true) { BridgeApi.clearHistory(bridgeUrl) }
                     },
                     onTogglePrinted = { rec ->
-                        runAction(
-                            if (rec.printed) "Unmarked printed: ${rec.sentName}" else "Marked printed: ${rec.sentName}",
-                            allowWhilePrinting = true
-                        ) {
+                        val cur = rec.printStatus.ifBlank { if (rec.printed) "printed" else "" }
+                        val msg = when (cur) {
+                            "" -> "Marked printing (pinned active): ${rec.sentName}"
+                            "printing" -> "Marked printed: ${rec.sentName}"
+                            else -> "Reset to unprinted: ${rec.sentName}"
+                        }
+                        runAction(msg, allowWhilePrinting = true) {
                             BridgeApi.toggleHistoryPrinted(bridgeUrl, rec.sentName, rec.timestamp)
                         }
                     },
@@ -1712,18 +1715,38 @@ private fun HistoryTab(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            val pStatus = rec.printStatus.ifBlank { if (rec.printed) "printed" else "" }
                             Button(
                                 onClick = { onTogglePrinted(rec) },
                                 enabled = !busy,
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (rec.printed) AccentGreen else Color.Black,
-                                    contentColor = if (rec.printed) Color.White else TextMuted
+                                    containerColor = when (pStatus) {
+                                        "printing" -> AccentCyan
+                                        "printed" -> AccentGreen
+                                        else -> Color.Black
+                                    },
+                                    contentColor = if (pStatus.isNotEmpty()) Color.White else TextMuted
                                 ),
-                                border = BorderStroke(1.dp, if (rec.printed) Color(0xFF34D399) else BorderSlate),
+                                border = BorderStroke(
+                                    1.dp,
+                                    when (pStatus) {
+                                        "printing" -> AccentCyanLight
+                                        "printed" -> Color(0xFF34D399)
+                                        else -> BorderSlate
+                                    }
+                                ),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                 shape = RoundedCornerShape(6.dp)
                             ) {
-                                Text(if (rec.printed) "✓ Printed" else "Printed", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    when (pStatus) {
+                                        "printing" -> "▶ Printing"
+                                        "printed" -> "✓ Printed"
+                                        else -> "Printed"
+                                    },
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             }
                             Button(
                                 onClick = {

@@ -30,6 +30,7 @@ type UploadRecord struct {
 	Meta         GCodeMeta `json:"meta"`
 	Response     string    `json:"response"`
 	Printed      bool      `json:"printed,omitempty"`
+	PrintStatus  string    `json:"print_status,omitempty"` // "" | "printing" | "printed"
 }
 
 type BridgeServer struct {
@@ -73,10 +74,15 @@ func (s *BridgeServer) loadState() {
 	if err := json.Unmarshal(data, &records); err != nil {
 		return
 	}
-	s.history = records
-	for _, r := range records {
-		s.seenNames[strings.ToLower(r.SentName)] = true
+	for i := range records {
+		if records[i].PrintStatus == "" && records[i].Printed {
+			records[i].PrintStatus = "printed"
+		} else if records[i].PrintStatus == "printed" {
+			records[i].Printed = true
+		}
+		s.seenNames[strings.ToLower(records[i].SentName)] = true
 	}
+	s.history = records
 }
 
 func (s *BridgeServer) saveStateLocked() {
@@ -688,6 +694,24 @@ func matchHistoryRecord(rec UploadRecord, sentName, timestamp string) bool {
 	return false
 }
 
+func (s *BridgeServer) promotePrintingToPrinted() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	changed := false
+	for i := range s.history {
+		if s.history[i].PrintStatus == "printing" {
+			s.history[i].PrintStatus = "printed"
+			s.history[i].Printed = true
+			log.Printf("[bridge] touchscreen print finished -> auto-marked printed: %q", s.history[i].SentName)
+			changed = true
+		}
+	}
+	s.pinnedScreenFile = ""
+	if changed {
+		s.saveStateLocked()
+	}
+}
+
 func (s *BridgeServer) handleIVIHistoryPrinted(w http.ResponseWriter, r *http.Request) {
 	if !s.authOK(r) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
@@ -698,9 +722,10 @@ func (s *BridgeServer) handleIVIHistoryPrinted(w http.ResponseWriter, r *http.Re
 		return
 	}
 	var body struct {
-		SentName  string `json:"sent_name"`
-		Timestamp string `json:"timestamp"`
-		Printed   *bool  `json:"printed"`
+		SentName  string  `json:"sent_name"`
+		Timestamp string  `json:"timestamp"`
+		Printed   *bool   `json:"printed"`
+		Status    *string `json:"status"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad JSON"})
@@ -723,16 +748,61 @@ func (s *BridgeServer) handleIVIHistoryPrinted(w http.ResponseWriter, r *http.Re
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "history entry not found"})
 		return
 	}
-	next := !s.history[idx].Printed
-	if body.Printed != nil {
-		next = *body.Printed
+	cur := s.history[idx].PrintStatus
+	if cur == "" && s.history[idx].Printed {
+		cur = "printed"
 	}
-	s.history[idx].Printed = next
+	var next string
+	if body.Status != nil {
+		switch strings.ToLower(strings.TrimSpace(*body.Status)) {
+		case "printing":
+			next = "printing"
+		case "printed":
+			next = "printed"
+		default:
+			next = ""
+		}
+	} else if body.Printed != nil {
+		if *body.Printed {
+			next = "printed"
+		} else {
+			next = ""
+		}
+	} else {
+		// 3-state cycle: "" (unprinted) -> "printing" -> "printed" -> ""
+		switch cur {
+		case "":
+			next = "printing"
+		case "printing":
+			next = "printed"
+		default:
+			next = ""
+		}
+	}
+	if next == "printing" {
+		// Only one file can be actively printing at a time; also pin it as
+		// the active touchscreen job so all dashboards track its exact ETA.
+		for i := range s.history {
+			if i != idx && s.history[i].PrintStatus == "printing" {
+				s.history[i].PrintStatus = ""
+			}
+		}
+		s.pinnedScreenFile = s.history[idx].SentName
+	} else if s.pinnedScreenFile == s.history[idx].SentName {
+		s.pinnedScreenFile = ""
+	}
+	s.history[idx].PrintStatus = next
+	s.history[idx].Printed = (next == "printed")
 	s.saveStateLocked()
 	cp := make([]UploadRecord, len(s.history))
 	copy(cp, s.history)
 	s.mu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "printed": next, "history": cp})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":           true,
+		"print_status": next,
+		"printed":      next == "printed",
+		"history":      cp,
+	})
 }
 
 func (s *BridgeServer) handleIVIHistoryRemove(w http.ResponseWriter, r *http.Request) {

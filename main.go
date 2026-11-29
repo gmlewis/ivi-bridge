@@ -51,6 +51,7 @@ func main() {
 
 	bridge := NewBridgeServer(ivi, *apiKey, *autoTransform, *uniqueNames, *stateFile)
 	bridge.Serial = serial
+	serial.OnScreenPrintFinished = bridge.promotePrintingToPrinted
 
 	log.Printf("[ivi-bridge] printer        : %s", ivi.BaseURL)
 	log.Printf("[ivi-bridge] listening      : http://%s (OctoPrint API + Device UI)", *listen)

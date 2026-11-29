@@ -97,7 +97,8 @@ const dashboardHTML = `<!doctype html>
   th { color:var(--muted); font-weight:600; }
   .hist-actions { display:flex; gap:5px; white-space:nowrap; }
   .btn-printed { background:#000000; border:1px solid #30363d; color:#8b949e; padding:3px 8px; font-size:11px; border-radius:6px; cursor:pointer; font-weight:600; }
-  .btn-printed:hover { border-color:#3fb950; color:#e6edf3; }
+  .btn-printed:hover { border-color:#38bdf8; color:#e6edf3; }
+  .btn-printed.is-printing { background:#0284c7; border-color:#38bdf8; color:#ffffff; }
   .btn-printed.is-printed { background:#1f6f3b; border-color:#3fb950; color:#ffffff; }
   .btn-remove { background:#211214; border:1px solid #6e2b2f; color:#ff7b72; padding:3px 8px; font-size:11px; border-radius:6px; cursor:pointer; font-weight:600; }
   .btn-remove:hover { border-color:#f85149; }
@@ -409,7 +410,9 @@ async function togglePrintedByIdx(idx) {
   if (!h) return;
   const res = await postJSON('/api/ivi/history/printed', { sent_name: h.sent_name, timestamp: h.timestamp });
   if (res && res.ok) {
-    toast((res.printed ? 'Marked printed: ' : 'Unmarked printed: ') + h.sent_name);
+    const st = res.print_status || (res.printed ? 'printed' : '');
+    const msg = st === 'printing' ? 'Marked printing (pinned active): ' : (st === 'printed' ? 'Marked printed: ' : 'Reset to unprinted: ');
+    toast(msg + h.sent_name);
   }
 }
 
@@ -448,10 +451,10 @@ function renderHistoryTable() {
     const kb = (h.size_bytes / 1024).toFixed(0) + ' KB';
     const warn = (h.meta && h.meta.warnings && h.meta.warnings.length) ? ' <span class="pill warn" title="' + escAttr(h.meta.warnings.join('; ')) + '">!</span>' : '';
     const key = h.timestamp + '|' + h.sent_name;
-    const isPrinted = !!h.printed;
+    const pStatus = h.print_status || (h.printed ? 'printed' : '');
     const isArmed = armedRemoveKey === key;
-    const printedCls = isPrinted ? 'btn-printed is-printed' : 'btn-printed';
-    const printedLbl = isPrinted ? '✓ Printed' : 'Printed';
+    const printedCls = pStatus === 'printing' ? 'btn-printed is-printing' : (pStatus === 'printed' ? 'btn-printed is-printed' : 'btn-printed');
+    const printedLbl = pStatus === 'printing' ? '▶ Printing' : (pStatus === 'printed' ? '✓ Printed' : 'Printed');
     const remCls = isArmed ? 'btn-remove armed' : 'btn-remove';
     const remLbl = isArmed ? 'Confirm?' : 'Remove';
     return '<tr><td style="white-space:nowrap;">' + escAttr(t + prof) + '</td><td><code>' + escAttr(h.sent_name) + '</code>' + warn + '</td><td>' + temps + '</td><td>' + ((h.meta && h.meta.total_lines) || '-') + '</td><td>' + kb + '</td><td><div class="hist-actions"><button class="' + printedCls + '" onclick="togglePrintedByIdx(' + idx + ')">' + printedLbl + '</button><button class="' + remCls + '" onclick="removeHistoryByIdx(' + idx + ')">' + remLbl + '</button></div></td></tr>';

@@ -73,8 +73,9 @@ type SerialController struct {
 	printCancel          context.CancelFunc
 	printWakeCh          chan struct{}
 	printDoneCh          chan struct{}
-	screenPrintStartedAt time.Time
-	screenPrintObserved  bool // true if IDLE -> WORKING_SCREEN transition was directly observed
+	screenPrintStartedAt  time.Time
+	screenPrintObserved   bool // true if IDLE -> WORKING_SCREEN transition was directly observed
+	OnScreenPrintFinished func()
 }
 
 func NewSerialController(portSpec string, baud int, dryRun bool) *SerialController {
@@ -430,8 +431,12 @@ func (sc *SerialController) parseLineLocked(line string) {
 				sc.screenPrintObserved = (prev == "IDLE")
 			}
 		} else if next == "IDLE" {
+			wasScreen := prev != "" && prev != "IDLE" && !sc.printActive
 			sc.screenPrintStartedAt = time.Time{}
 			sc.screenPrintObserved = false
+			if wasScreen && sc.OnScreenPrintFinished != nil {
+				go sc.OnScreenPrintFinished()
+			}
 		}
 	}
 }

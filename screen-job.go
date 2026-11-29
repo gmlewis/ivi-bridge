@@ -89,20 +89,36 @@ func (s *BridgeServer) inferTouchscreenJob(ss SerialState) *PrintJobStatus {
 		}
 	}
 	if matched == nil && len(hist) > 0 {
-		// Prefer the most recent upload whose MaxZ and target temps are compatible
-		// with live telemetry; fall back to the most recent upload.
+		// 1. If a history item is explicitly marked "printing", always prefer it
+		//    (persists across ivi-bridge restarts).
 		for i := range hist {
-			rec := &hist[i]
-			if rec.Meta.MaxZ > 0 && ss.Z > rec.Meta.MaxZ+1.5 && ss.Z < 200 {
-				continue
+			if hist[i].PrintStatus == "printing" {
+				matched = &hist[i]
+				break
 			}
-			if ss.BedTarget > 0 && rec.Meta.BedTemp != "" {
-				if bt, err := strconv.ParseFloat(rec.Meta.BedTemp, 64); err == nil && math.Abs(bt-ss.BedTarget) > 15 {
+		}
+	}
+	if matched == nil && len(hist) > 0 {
+		// 2. Prefer the most recent UNPRINTED upload whose MaxZ and target temps
+		//    are compatible with live telemetry, then fall back to any compatible
+		//    upload, and finally hist[0].
+		for pass := 0; pass < 2 && matched == nil; pass++ {
+			for i := range hist {
+				rec := &hist[i]
+				if pass == 0 && (rec.Printed || rec.PrintStatus == "printed") {
 					continue
 				}
+				if rec.Meta.MaxZ > 0 && ss.Z > rec.Meta.MaxZ+1.5 && ss.Z < 200 {
+					continue
+				}
+				if ss.BedTarget > 0 && rec.Meta.BedTemp != "" {
+					if bt, err := strconv.ParseFloat(rec.Meta.BedTemp, 64); err == nil && math.Abs(bt-ss.BedTarget) > 15 {
+						continue
+					}
+				}
+				matched = rec
+				break
 			}
-			matched = rec
-			break
 		}
 		if matched == nil {
 			matched = &hist[0]

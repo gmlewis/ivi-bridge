@@ -482,11 +482,23 @@
 		armedClearHistory = false;
 	}
 
+	function recordPrintStatus(rec: UploadRecord): '' | 'printing' | 'printed' {
+		if (rec.print_status === 'printing' || rec.print_status === 'printed') return rec.print_status;
+		return rec.printed ? 'printed' : '';
+	}
+
 	async function handleTogglePrinted(rec: UploadRecord) {
 		busy = true;
 		try {
 			const res = await toggleHistoryPrinted(bridgeUrl, rec.sent_name, rec.timestamp);
-			setNotice('ok', `${res.printed ? 'Marked printed' : 'Unmarked printed'}: ${rec.sent_name}`);
+			const st = res.print_status || (res.printed ? 'printed' : '');
+			const label =
+				st === 'printing'
+					? 'Marked printing (pinned active)'
+					: st === 'printed'
+						? 'Marked printed'
+						: 'Reset to unprinted';
+			setNotice('ok', `${label}: ${rec.sent_name}`);
 			await refresh(true);
 		} catch (err) {
 			setNotice('err', err instanceof Error ? err.message : String(err));
@@ -1333,18 +1345,19 @@
 								{#each sortedHistory as rec (rec.timestamp + rec.sent_name)}
 									{@const recKey = rec.timestamp + '|' + rec.sent_name}
 									{@const isArmed = armedRemoveKey === recKey}
+									{@const pStatus = recordPrintStatus(rec)}
 									<div class="history-item">
 										<div class="history-top">
 											<text class="history-name">{rec.sent_name}</text>
 											<div class="history-right">
 												<text class="history-time">{formatTime(rec.timestamp)}{rec.meta.profile ? ` · ${rec.meta.profile}` : ''}</text>
 												<button
-													class={rec.printed ? 'btn-printed-on' : 'btn-printed'}
+													class={pStatus === 'printing' ? 'btn-printing-on' : pStatus === 'printed' ? 'btn-printed-on' : 'btn-printed'}
 													disabled={busy}
 													onclick={() => handleTogglePrinted(rec)}
 												>
-													<text class={rec.printed ? 'btn-printed-text-on' : 'btn-printed-text'}>
-														{rec.printed ? '✓ Printed' : 'Printed'}
+													<text class={pStatus ? 'btn-printed-text-on' : 'btn-printed-text'}>
+														{pStatus === 'printing' ? '▶ Printing' : pStatus === 'printed' ? '✓ Printed' : 'Printed'}
 													</text>
 												</button>
 												<button
@@ -2239,6 +2252,15 @@
 		border-width: 1px;
 		border-style: solid;
 		border-color: #334155;
+		border-radius: 6px;
+		padding: 3px 8px;
+	}
+
+	.btn-printing-on {
+		background-color: #0284c7;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #38bdf8;
 		border-radius: 6px;
 		padding: 3px 8px;
 	}

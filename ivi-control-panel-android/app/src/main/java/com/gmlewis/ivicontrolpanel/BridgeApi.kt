@@ -73,7 +73,8 @@ data class UploadRecord(
     val minZ: Double,
     val maxZ: Double,
     val response: String,
-    val printed: Boolean = false
+    val printed: Boolean = false,
+    val printStatus: String = ""
 )
 
 data class BridgeState(
@@ -170,7 +171,8 @@ object BridgeApi {
                         minZ = meta.optDouble("min_z", 0.0),
                         maxZ = meta.optDouble("max_z", 0.0),
                         response = h.optString("response"),
-                        printed = h.optBoolean("printed", false)
+                        printed = h.optBoolean("printed", false),
+                        printStatus = h.optString("print_status", if (h.optBoolean("printed", false)) "printed" else "")
                     )
                 )
             }
