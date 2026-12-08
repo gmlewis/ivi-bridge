@@ -38,16 +38,58 @@ Note that this project was written by Gemini 4 Neon with my guidance.
 
 ```sh
 go build -o bin/ivi-bridge .
-./bin/ivi-bridge --printer <printer-ip>:8080 --listen 0.0.0.0:5000 --serial auto
+./bin/ivi-bridge --printer auto --listen 0.0.0.0:5000 --serial auto
 ```
+
+`--printer auto` (the default) asks the bridge to find the IVI on the local LAN.
+You can still pin an address (`--printer 192.168.1.254:8080`); the bridge will
+fall back to discovery if that address stops answering. Use `--discover=false`
+to turn discovery off entirely.
 
 Or run a one-shot CLI upload (transforms Luban header + uploads over Wi-Fi):
 
 ```sh
-./bin/ivi-bridge upload --printer <printer-ip>:8080 path/to/part.gcode
+./bin/ivi-bridge upload --printer auto path/to/part.gcode
 ```
 
-To run persistently on Linux across reboots, copy [`systemd/ivi-bridge.service.example`](systemd/ivi-bridge.service.example) to `~/.config/systemd/user/ivi-bridge.service`, set your printer IP, and run `systemctl --user enable --now ivi-bridge.service` (with `loginctl enable-linger $USER`).
+To run persistently on Linux across reboots, copy [`systemd/ivi-bridge.service.example`](systemd/ivi-bridge.service.example) to `~/.config/systemd/user/ivi-bridge.service` and run `systemctl --user enable --now ivi-bridge.service` (with `loginctl enable-linger $USER`). The example uses `--printer auto`.
+
+## Automatic Printer Rediscovery (DHCP)
+
+The IVI gets its address from DHCP, so a power cycle can bring it back on a
+different IP. The bridge therefore treats `--printer` as a starting hint, not a
+fixed address:
+
+- A status poll that cannot reach the configured address kicks off a background
+  scan of the LAN for the IVI's `:8080` kore server.
+- An upload or control command that fails at the transport level scans
+  synchronously and retries once at the newly found address.
+- A USB serial reconnect (a good sign the IVI just power-cycled) triggers a scan.
+- Discovery is completely idle while the printer is off and nothing is talking
+  to the bridge; it runs only when a client (an upload, a status poll from
+  OrcaSlicer or the control panel) or a USB reconnect actually needs the
+  printer.
+- The printer is identified by its `/api/v1/status` JSON plus kore response
+  headers and its `8C:F7:10` Wi-Fi MAC OUI; a scan never silently retargets to
+  an unrelated service on port 8080.
+
+When it moves, the log says so:
+
+```text
+[discover] IVI printer moved: http://192.168.1.252:8080 -> http://192.168.1.254:8080
+```
+
+Discovery takes a few seconds and only runs when needed. For the fastest and
+quietest start, still add a **DHCP reservation** for the IVI on your router (or
+set a static lease) so its address rarely changes; discovery then just confirms
+it.
+
+**Why not ask over USB?** The USB cable reaches only the Marlin motion-control
+MCU (STM32F407VET6), not the Linux touchscreen board that owns the Wi-Fi. On the
+shipped Marlin V1.3.0-alpha firmware `M552` and `M554` return a bare `ok` and
+there is no networking capability, so the MCU has no way to report the Wi-Fi
+board's IP. See [`PROTOCOL.md`](PROTOCOL.md).
+
 
 ## Quick Start: Desktop Control Panel (`gpuix-svelte` + `bun`)
 
@@ -83,3 +125,4 @@ Enter your `ivi-bridge` URL (e.g. `http://<bridge-host>:5000` over LAN or Tailsc
 
 - Wi-Fi HTTP (`kore` on port `8080`) only implements `GET /api/v1/status` (which reports `IDLE` even mid-print) and unauthenticated `POST /api/v1/upload`; remote print-control endpoints return `404` and `/api/v1/connect` returns `412 token err`.
 - Full live telemetry and motion/heater/extruder control work over the IVI's **USB serial** port (`--serial auto`); see [`PROTOCOL.md`](PROTOCOL.md) for details.
+- The USB port exposes only the Marlin MCU, not the Wi-Fi/touchscreen board. Marlin has no network stack (`M552`/`M554` return bare `ok`), so the printer's IP cannot be queried over USB; the bridge discovers it on the LAN instead.

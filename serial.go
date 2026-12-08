@@ -26,30 +26,30 @@ type ConsoleLine struct {
 }
 
 type SerialState struct {
-	Enabled       bool          `json:"enabled"`
-	Connected     bool          `json:"connected"`
-	PortSpec      string        `json:"port_spec"`
-	Port          string        `json:"port"`
-	Baud          int           `json:"baud"`
-	Firmware      string        `json:"firmware,omitempty"`
-	WorkingStatus string        `json:"working_status,omitempty"`
-	Homed         bool          `json:"homed"`
-	AtHome        bool          `json:"at_home"`
-	NozzleActual  float64       `json:"nozzle_actual"`
-	NozzleTarget  float64       `json:"nozzle_target"`
-	NozzlePower   int           `json:"nozzle_power"`
-	BedActual     float64       `json:"bed_actual"`
-	BedTarget     float64       `json:"bed_target"`
-	BedPower      int           `json:"bed_power"`
-	FanPercent    int           `json:"fan_percent"`
-	X             float64       `json:"x"`
-	Y             float64       `json:"y"`
-	Z             float64       `json:"z"`
-	E             float64       `json:"e"`
-	ScreenLayerE  float64       `json:"screen_layer_e,omitempty"`
-	ScreenTotalE  float64       `json:"screen_total_e,omitempty"`
-	ScreenAtBed   bool          `json:"screen_at_bed,omitempty"`
-	LastUpdate    time.Time     `json:"last_update,omitempty"`
+	Enabled       bool            `json:"enabled"`
+	Connected     bool            `json:"connected"`
+	PortSpec      string          `json:"port_spec"`
+	Port          string          `json:"port"`
+	Baud          int             `json:"baud"`
+	Firmware      string          `json:"firmware,omitempty"`
+	WorkingStatus string          `json:"working_status,omitempty"`
+	Homed         bool            `json:"homed"`
+	AtHome        bool            `json:"at_home"`
+	NozzleActual  float64         `json:"nozzle_actual"`
+	NozzleTarget  float64         `json:"nozzle_target"`
+	NozzlePower   int             `json:"nozzle_power"`
+	BedActual     float64         `json:"bed_actual"`
+	BedTarget     float64         `json:"bed_target"`
+	BedPower      int             `json:"bed_power"`
+	FanPercent    int             `json:"fan_percent"`
+	X             float64         `json:"x"`
+	Y             float64         `json:"y"`
+	Z             float64         `json:"z"`
+	E             float64         `json:"e"`
+	ScreenLayerE  float64         `json:"screen_layer_e,omitempty"`
+	ScreenTotalE  float64         `json:"screen_total_e,omitempty"`
+	ScreenAtBed   bool            `json:"screen_at_bed,omitempty"`
+	LastUpdate    time.Time       `json:"last_update,omitempty"`
 	LastError     string          `json:"last_error,omitempty"`
 	PrintJob      *PrintJobStatus `json:"print_job,omitempty"`
 	Console       []ConsoleLine   `json:"console"`
@@ -65,17 +65,17 @@ type SerialController struct {
 
 	cmdMu sync.Mutex // serializes G-code commands waiting for "ok"
 
-	mu          sync.Mutex
-	fd          int
-	state       SerialState
-	homeZ       float64
-	hasHomeZ    bool
-	waiterCh    chan string // receives lines while a command is waiting for "ok"
-	printActive          bool
-	printPaused          bool
-	printCancel          context.CancelFunc
-	printWakeCh          chan struct{}
-	printDoneCh          chan struct{}
+	mu                    sync.Mutex
+	fd                    int
+	state                 SerialState
+	homeZ                 float64
+	hasHomeZ              bool
+	waiterCh              chan string // receives lines while a command is waiting for "ok"
+	printActive           bool
+	printPaused           bool
+	printCancel           context.CancelFunc
+	printWakeCh           chan struct{}
+	printDoneCh           chan struct{}
 	screenPrintStartedAt  time.Time
 	screenPrintObserved   bool // true if IDLE -> WORKING_SCREEN transition was directly observed
 	screenReachedBed      bool // true once Z <= 1.2 mm after an observed IDLE -> WORKING_SCREEN
@@ -85,6 +85,7 @@ type SerialController struct {
 	screenLastE           float64
 	screenHasLastE        bool
 	OnScreenPrintFinished func()
+	onConnect             func() // called after each successful (re)connect
 }
 
 func NewSerialController(portSpec string, baud int, dryRun bool) *SerialController {
@@ -110,6 +111,14 @@ func NewSerialController(portSpec string, baud int, dryRun bool) *SerialControll
 		go sc.runLoop()
 	}
 	return sc
+}
+
+// SetOnConnect registers a callback invoked (in its own goroutine) after each
+// successful serial connection or reconnection.
+func (sc *SerialController) SetOnConnect(fn func()) {
+	sc.mu.Lock()
+	sc.onConnect = fn
+	sc.mu.Unlock()
 }
 
 func (sc *SerialController) Close() {
@@ -244,7 +253,11 @@ func (sc *SerialController) runLoop() {
 		sc.state.Port = port
 		sc.state.LastError = ""
 		sc.appendConsoleLocked("sys", fmt.Sprintf("Connected to %s @ %d (passive)", port, sc.baud))
+		onConnect := sc.onConnect
 		sc.mu.Unlock()
+		if onConnect != nil {
+			go onConnect()
+		}
 
 		// Do NOT transmit M115/M105/M114 automatically on connect: the IVI
 		// firmware already broadcasts temps, position, and Working Status

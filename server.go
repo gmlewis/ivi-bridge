@@ -526,12 +526,12 @@ func (s *BridgeServer) handleConnection(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"current": map[string]any{
 			"state":          st.OctoState,
-			"port":           s.IVI.BaseURL,
+			"port":           s.IVI.URL(),
 			"baudrate":       nil,
 			"printerProfile": "_default",
 		},
 		"options": map[string]any{
-			"ports":     []string{s.IVI.BaseURL},
+			"ports":     []string{s.IVI.URL()},
 			"baudrates": []int{},
 		},
 	})
@@ -568,7 +568,7 @@ func (s *BridgeServer) handleIVIState(w http.ResponseWriter, r *http.Request) {
 		serialSnap.Console = []ConsoleLine{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"printer_url":    s.IVI.BaseURL,
+		"printer_url":    s.IVI.URL(),
 		"dry_run":        s.IVI.DryRun,
 		"auto_transform": autoTransform,
 		"unique_names":   uniqueNames,
@@ -870,4 +870,3 @@ func (s *BridgeServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = io.WriteString(w, dashboardHTML)
 }
-

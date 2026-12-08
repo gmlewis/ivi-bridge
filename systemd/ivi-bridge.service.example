@@ -4,7 +4,7 @@ After=network-online.target
 
 [Service]
 Type=simple
-ExecStart=%h/tools/bin/ivi-bridge --printer 192.168.1.100:8080 --listen 0.0.0.0:5000 --serial auto
+ExecStart=%h/tools/bin/ivi-bridge --printer auto --listen 0.0.0.0:5000 --serial auto
 Restart=on-failure
 RestartSec=3
 

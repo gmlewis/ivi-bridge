@@ -33,6 +33,7 @@ Over USB serial, standard Marlin G-code works directly:
 - Live position & delta motor counts (`M114` -> `X:0.00 Y:0.00 Z:234.46 E:0.00 Count A:... B:... C:...`)
 - Homing (`G28`), relative/absolute X/Y/Z jogging (`G91` / `G1`), nozzle & bed heating (`M104` / `M140`), extruder feed/retract with custom speed (`G1 E... F...`), fan control (`M106` / `M107`), and baby-stepping (`M290`).
 - **No SD card on STM32:** `M20` (list SD), `M21` (init SD), and `M27` (SD status) all return bare `ok` — uploaded `.gcode` files live exclusively on the Linux touchscreen board, not on Marlin's MCU.
+- **No network information:** This USB port is the Marlin MCU only, not the Linux touchscreen board that owns the Wi-Fi. Firmware is `Marlin V1.3.0-alpha` with no networking capability in `M115`; `M552` and `M554` both return a bare `ok` (no IP, no error). The printer's Wi-Fi address cannot be queried over USB; `ivi-bridge` finds it on the LAN instead.
 - **Factory EEPROM highlights (`M503`):**
   - Steps/mm: `M92 X800.00 Y800.00 Z800.00 E1150.00`
   - Max feedrate / accel: `M203 X500 Y500 Z500 E100`, `M201 X3000 Y3000 Z3000 E1000`, `M204 P500 R1000 T500`
