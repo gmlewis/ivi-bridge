@@ -2,7 +2,7 @@
     "from": "User",
     "inherits": "IVI 3D 0.3 nozzle",
     "name": "IVI 3D 0.3 nozzle - Tuned",
-    "print_host": "127.0.0.1:5000",
+    "print_host": "100.108.194.108:5000",
     "printer_agent": "orca",
     "printer_extruder_id": [
         "1"

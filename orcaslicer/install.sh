@@ -23,27 +23,35 @@ fi
 echo "Installing IVI 3D OrcaSlicer profiles into: $ORCA_DIR"
 
 mkdir -p "$USER_DIR/machine" "$USER_DIR/filament" "$USER_DIR/process"
-# Remove obsolete IVI 3D process profiles so only the canonical Normal & Strong
-# profiles appear in OrcaSlicer.
+# Remove obsolete/duplicate user presets so exactly the canonical set is shown:
+#   process:  Fast, Normal, Strong
+#   machine:  IVI 3D 0.3 nozzle - Tuned
+#   filament: IVI3D Generic PLA - 220C, IVI3D Tuned PETG - 240C
+# The "- Copy" entries are stale GUI-created duplicates (superseded settings);
+# removing them keeps the preset pickers free of look-alike entries.
 rm -fv \
   "$USER_DIR/process/0.30mm Normal Quality @IVI 3D - Copy.json" \
   "$USER_DIR/process/0.30mm Normal Quality @IVI 3D - Copy.info" \
   "$USER_DIR/process/0.30mm Normal Quality @IVI 3D - Tuned.json" \
-  "$USER_DIR/process/0.30mm Normal Quality @IVI 3D - Tuned.info"
+  "$USER_DIR/process/0.30mm Normal Quality @IVI 3D - Tuned.info" \
+  "$USER_DIR/machine/IVI 3D 0.3 nozzle - Copy.json" \
+  "$USER_DIR/machine/IVI 3D 0.3 nozzle - Copy.info" \
+  "$USER_DIR/filament/IVI3D Generic PLA - Copy.json" \
+  "$USER_DIR/filament/IVI3D Generic PLA - Copy.info"
 cp -v "$SCRIPT_DIR/filament/"*.json "$USER_DIR/filament/"
 cp -v "$SCRIPT_DIR/process/"*.json "$USER_DIR/process/"
 cp -v "$SCRIPT_DIR/machine/"*.json "$USER_DIR/machine/"
 
 # Sync machine_start_gcode and machine_end_gcode from the repo's canonical
-# Tuned profile into user's "IVI 3D 0.3 nozzle - Copy.json" (never .opc-cached!)
-# and into system/IVI3D/machine/IVI 3D 0.3 nozzle.json (if installed), then
-# bump system/IVI3D.json version and remove any stale system/IVI3D.opc cache.
-python3 - "$SCRIPT_DIR/machine/IVI 3D 0.3 nozzle - Tuned.json" "$USER_DIR/machine/IVI 3D 0.3 nozzle - Copy.json" "$SYS_DIR/IVI3D/machine/IVI 3D 0.3 nozzle.json" "$SYS_DIR/IVI3D.json" <<'PY'
+# Tuned profile into system/IVI3D/machine/IVI 3D 0.3 nozzle.json (if installed),
+# then bump system/IVI3D.json version and remove any stale system/IVI3D.opc
+# cache. The user preset above is copied verbatim, so it needs no patching.
+python3 - "$SCRIPT_DIR/machine/IVI 3D 0.3 nozzle - Tuned.json" "$SYS_DIR/IVI3D/machine/IVI 3D 0.3 nozzle.json" "$SYS_DIR/IVI3D.json" <<'PY'
 import json
 import os
 import sys
 
-src_path, user_copy_path, sys_machine_path, sys_manifest_path = sys.argv[1:5]
+src_path, sys_machine_path, sys_manifest_path = sys.argv[1:4]
 
 with open(src_path, "r", encoding="utf-8") as f:
     src = json.load(f)
@@ -51,7 +59,7 @@ with open(src_path, "r", encoding="utf-8") as f:
 start_gc = src["machine_start_gcode"]
 end_gc = src["machine_end_gcode"]
 
-for target in (user_copy_path, sys_machine_path):
+for target in (sys_machine_path,):
     if not os.path.isfile(target):
         continue
     with open(target, "r", encoding="utf-8") as f:

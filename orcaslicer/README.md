@@ -11,7 +11,7 @@ Using the **`0.30mm Normal @IVI 3D`** profile on the IVI's `0.3 mm` nozzle:
 
 - **`module = 1.0`, `tolerance = 0.0010` (1 micron!) test print:** Printed in place
   and **worked** — smooth meshing with zero wobble.
-- **Full-size `PGB-CARTRIDGE` (`module = 1.5`), `tolerance = 0.0010` (1 micron!):**
+- **Full-size cartridge (`module = 1.5`), `tolerance = 0.0010` (1 micron!):**
   Also **worked** with zero wobble, though internal friction was high (stiff to
   turn by hand).
 - **Next iteration (`0.30mm Strong @IVI 3D`, `tolerance = 0.0020` / 2 microns):**
@@ -25,9 +25,14 @@ Using the **`0.30mm Normal @IVI 3D`** profile on the IVI's `0.3 mm` nozzle:
 ### Process Profiles (three clean choices — no clutter)
 - `process/0.30mm Fast @IVI 3D.json` — **rapid dimensional fit-checks & photo-ready prototypes**
   where strength is a non-goal (`0.22 mm` layer height, `2` wall loops, `12%`
-  `lightning` infill, `3` top / `2` bottom layers, fast `65–85 mm/s` internal
+  `gyroid` infill, `3` top / `2` bottom layers, fast `65–85 mm/s` internal
   speeds + `1200–1800 mm/s²` acceleration, while keeping a calm `40 mm/s` outer
   wall and `25 mm/s` `monotonicline` top surface for a silky-smooth photo finish).
+  **Do not use `lightning` infill here:** OrcaSlicer 2.5.x generates a
+  top-down support tree that is not anchored to the build plate for some solid
+  parts (e.g. solid print-in-place hubs), so the sparse infill starts a few
+  millimetres above the bed and prints in mid-air. `gyroid` is emitted on every
+  layer from the bottom shell up, so the same defect is impossible.
 - `process/0.30mm Normal @IVI 3D.json` — everyday prototypes and non-load parts
   (`0.15 mm` layer height, `3` wall loops, `15%` gyroid infill, `5` top / `4` bottom shell layers).
 - `process/0.30mm Strong @IVI 3D.json` — high-torque actuator gears, housings,
@@ -65,7 +70,7 @@ All three process profiles share **every hard-won dimensional & anti-clog optimi
 | `reduce_crossing_wall` | `0` | **`1`** | Routes travel moves inside parts instead of crossing gear teeth, eliminating wispy stringing between meshing gears. |
 | `wall_loops` | `6` | **`3`** (Normal) / **`4`** (Strong) | `6` walls choked narrow gear teeth; `3` walls (`0.9 mm`) is ideal for normal prototypes and `4` walls (`1.2 mm`) gives high structural strength without excessive micro-extrusion inside teeth. |
 | `top_shell_layers` / `bottom_shell_layers` | `7` / `4` | **`5` / `4`** (Normal), **`5` / `5`** (Strong) | Solid, clean caps without over-cooking filament on prolonged tiny top-layer islands. |
-| `sparse_infill_pattern` / `sparse_infill_density` | `grid` / `15%` | **`gyroid`** / **`15%`** (Normal) or **`30%`** (Strong) | Grid infill crosses over itself on every layer (causing nozzle collisions on a delta); gyroid never self-intersects and provides isotropic strength. |
+| `sparse_infill_pattern` / `sparse_infill_density` | `grid` / `15%` | **`gyroid`** / **`12%`** (Fast), **`15%`** (Normal) or **`30%`** (Strong) | Grid infill crosses over itself on every layer (causing nozzle collisions on a delta); gyroid never self-intersects and provides isotropic strength. **`lightning` is deliberately avoided even for Fast:** its support tree is generated from the top surfaces downward and OrcaSlicer can leave it unanchored for solid parts (observed on a solid print-in-place hub, layers 14–25 printing in mid-air); gyroid starts on the first sparse layer above the bottom shell and is supported all the way down. |
 | `infill_wall_overlap` | `25%` | **`15%`** | Reduces over-extrusion bumps telegraphing through outer walls and gear flanks. |
 | `top_surface_pattern` | `monotonic` | **`monotonicline`** | Lays down uniform, glossy top passes with minimal ridge artifacts. |
 | `top_surface_speed` | `30` mm/s | **`20`** mm/s | Slower final top pass produces a noticeably smoother, glossier finish (note: **do not** enable Ironing on a `0.3 mm` nozzle — ultra-low ironing flow causes heat-creep clogs). |
@@ -96,15 +101,31 @@ All three process profiles share **every hard-won dimensional & anti-clog optimi
 ## Installation
 
 Run the installer script (works on both macOS and Linux). It:
-1. Removes obsolete process profiles (`Normal Quality - Copy` / `Normal Quality - Tuned`) so only **`0.30mm Normal @IVI 3D`** and **`0.30mm Strong @IVI 3D`** appear.
+1. Removes obsolete/duplicate user presets — the old `Normal Quality - Copy` /
+   `Normal Quality - Tuned` process profiles, the `IVI 3D 0.3 nozzle - Copy`
+   machine duplicate, and the stale `IVI3D Generic PLA - Copy` filament
+   duplicate — so the preset pickers show exactly:
+   - **Process:** `0.30mm Fast @IVI 3D`, `0.30mm Normal @IVI 3D`, `0.30mm Strong @IVI 3D`
+   - **Machine:** `IVI 3D 0.3 nozzle - Tuned` (one user preset)
+   - **Filament:** `IVI3D Generic PLA - 220C`, `IVI3D Tuned PETG - 240C`
 2. Installs the canonical filament, process, and machine profiles.
-3. Syncs `machine_start_gcode` / `machine_end_gcode` into both your non-cached user profile (`IVI 3D 0.3 nozzle - Copy.json`) and the `system/IVI3D` profile.
-4. Bumps the `system/IVI3D.json` bundle version and deletes any stale `system/IVI3D.opc` cache so OrcaSlicer never serves old G-code.
+3. Syncs `machine_start_gcode` / `machine_end_gcode` from the canonical machine
+   preset into the `system/IVI3D` profile.
+4. Bumps the `system/IVI3D.json` bundle version and deletes any stale
+   `system/IVI3D.opc` cache so OrcaSlicer never serves old G-code.
 
 ```sh
 ./install.sh
 ```
 
+To install on every workstation at once (this laptop and the remote build
+host over Tailscale), use the sync script instead; it runs `install.sh` both
+places and verifies byte-for-byte that each machine has the canonical presets:
+
+```sh
+./sync.sh
+```
+
 Then restart OrcaSlicer (if open), open **Printer Settings → Connection**, and
-verify **Hostname / IP** points to your `ivi-bridge` address (e.g.
-`127.0.0.1:5000` locally, or `<your-bridge-host>:5000` over LAN/Tailscale).
+verify **Hostname / IP** points to your `ivi-bridge` address. The canonical
+preset uses `100.108.194.108:5000` (the build host's Tailscale address).
